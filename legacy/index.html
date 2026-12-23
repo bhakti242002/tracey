@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>agent-diff — Visual Replay</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen p-8 font-mono">
+  <div class="max-w-3xl mx-auto space-y-6">
+    <header class="flex items-center justify-between border-b border-zinc-800 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">agent-diff</h1>
+        <p class="text-sm text-zinc-400">Scrubbable replay for coding agent .jsonl traces</p>
+      </div>
+      <label class="cursor-pointer bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg text-sm">
+        Load .jsonl
+        <input id="fileInput" type="file" accept=".jsonl" class="hidden" />
+      </label>
+    </header>
+
+    <div id="stats" class="grid grid-cols-3 gap-4 hidden">
+      <div class="bg-zinc-900 border border-zinc-800 p-4 rounded-xl">
+        <div class="text-xs text-zinc-400">Total Steps</div>
+        <div id="statSteps" class="text-2xl font-bold mt-1">0</div>
+      </div>
+      <div class="bg-zinc-900 border border-zinc-800 p-4 rounded-xl">
+        <div class="text-xs text-zinc-400">Peak Input Tokens</div>
+        <div id="statTokens" class="text-2xl font-bold mt-1 text-amber-400">0</div>
+      </div>
+      <div class="bg-zinc-900 border border-zinc-800 p-4 rounded-xl">
+        <div class="text-xs text-zinc-400">Oops Flags</div>
+        <div id="statOops" class="text-2xl font-bold mt-1 text-rose-400">0</div>
+      </div>
+    </div>
+
+    <div id="player" class="space-y-4 hidden">
+      <div class="space-y-2">
+        <div class="flex items-center justify-between text-xs text-zinc-400">
+          <span>Timeline Replay</span>
+          <label class="flex items-center gap-2 cursor-pointer select-none hover:text-zinc-200">
+            <input id="toolOnly" type="checkbox" class="accent-rose-500" />
+            Hide non-tool steps
+          </label>
+          <span id="stepCounter">Step 1 / 1</span>
+        </div>
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl px-3 pt-3 pb-2">
+          <div class="flex justify-between text-[10px] text-zinc-500 mb-1">
+            <span>Input tokens per step</span>
+            <span class="flex items-center gap-3">
+              <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-sm bg-amber-400"></span>tokens</span>
+              <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-sm bg-rose-500"></span>oops</span>
+            </span>
+          </div>
+          <div id="tokenChart" class="flex items-end gap-px h-24"></div>
+        </div>
+        <input id="scrubber" type="range" min="0" max="0" value="0" class="w-full accent-rose-500" />
+      </div>
+
+      <div id="stepCard" class="bg-zinc-900 border border-zinc-800 p-6 rounded-xl space-y-3">
+        <div class="flex items-center justify-between">
+          <span id="stepBadge" class="text-xs uppercase px-2 py-1 rounded bg-zinc-800"></span>
+          <span id="oopsBadge" class="text-xs font-bold px-2 py-1 rounded bg-rose-500/20 text-rose-300 hidden"></span>
+        </div>
+        <pre id="stepContent" class="text-sm text-zinc-200 whitespace-pre-wrap overflow-x-auto"></pre>
+        <div id="stepMeta" class="text-xs text-zinc-500 pt-2 border-t border-zinc-800"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let allEvents = [];  // every meaningful step in the trace
+    let events = [];     // the steps currently on the timeline (after the tool-only filter)
+    let peakTokens = 0;
+
+    // Only these entry types carry conversation content; everything else in a Claude Code
+    // transcript (mode, permission-mode, attachment, file-history-snapshot, api-request-*, ...) is bookkeeping.
+    const CONTENT_TYPES = new Set(['user', 'assistant']);
+
+    function blockText(content) {
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content)) {
+        return content.map(c => c.type === 'text' ? c.text : JSON.stringify(c, null, 2)).join('\n');
+      }
+      return JSON.stringify(content, null, 2);
+    }
+
+    function parseTrace(raw) {
+      const seenReads = new Set();
+      const toolNames = new Map(); // tool_use id -> tool name, to label results
+      const out = [];
+
+      const push = (step) => out.push({ ...step, isTool: step.kind === 'tool_use' || step.kind === 'tool_result' });
+
+      for (const entry of raw) {
+        // Legacy/custom traces with a top-level tool_result field.
+        if (entry.tool_result) {
+          const r = entry.tool_result;
+          push({
+            kind: 'tool_result', tokens: null,
+            label: r.is_error ? 'TOOL ERROR' : 'TOOL RESULT',
+            detail: blockText(r.content),
+            oops: r.is_error ? 'FAILED RUN' : null,
+          });
+          continue;
+        }
+        if (!CONTENT_TYPES.has(entry.type) || entry.isMeta || !entry.message) continue;
+
+        // With prompt caching, input_tokens alone is tiny; real context = fresh + cache read + cache write.
+        const u = entry.message.usage;
+        const tokens = entry.type === 'assistant' && u ? {
+          input: u.input_tokens || 0,
+          cacheRead: u.cache_read_input_tokens || 0,
+          cacheWrite: u.cache_creation_input_tokens || 0,
+        } : null;
+        if (tokens) tokens.total = tokens.input + tokens.cacheRead + tokens.cacheWrite;
+
+        const content = entry.message.content;
+        const blocks = typeof content === 'string' ? [{ type: 'text', text: content }]
+          : Array.isArray(content) ? content : [];
+
+        // One step per block: a single user entry can bundle several tool_results.
+        for (const b of blocks) {
+          if (b.type === 'tool_use') {
+            toolNames.set(b.id, b.name);
+            let oops = null;
+            const path = b.input?.file_path;
+            if (b.name === 'Read' && path) {
+              if (seenReads.has(path)) oops = `DUPLICATE READ: ${path}`;
+              seenReads.add(path);
+            }
+            push({ kind: 'tool_use', tokens, label: `TOOL: ${b.name}`, detail: JSON.stringify(b.input, null, 2), oops });
+          } else if (b.type === 'tool_result') {
+            const name = toolNames.get(b.tool_use_id) || 'tool';
+            push({
+              kind: 'tool_result', tokens: null,
+              label: b.is_error ? `TOOL ERROR: ${name}` : `RESULT: ${name}`,
+              detail: blockText(b.content),
+              oops: b.is_error ? `FAILED RUN: ${name}` : null,
+            });
+          } else if (b.type === 'text' && b.text?.trim()) {
+            const isUser = entry.type === 'user';
+            push({ kind: isUser ? 'prompt' : 'reply', tokens, label: isUser ? 'USER' : 'ASSISTANT', detail: b.text, oops: null });
+          } else if (b.type === 'thinking' && b.thinking?.trim()) {
+            push({ kind: 'thinking', tokens, label: 'THINKING', detail: b.thinking, oops: null });
+          }
+          // Empty/redacted thinking, images and other block types are skipped.
+        }
+      }
+
+      out.forEach((s, i) => { s.idx = i + 1; s.usage = s.tokens?.total || 0; });
+      return out;
+    }
+
+    document.getElementById('fileInput').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const text = await file.text();
+      const raw = text.split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
+
+      allEvents = parseTrace(raw);
+      peakTokens = Math.max(0, ...allEvents.map(s => s.usage));
+
+      document.getElementById('statSteps').textContent = allEvents.length;
+      document.getElementById('statTokens').textContent = peakTokens.toLocaleString();
+      document.getElementById('statOops').textContent = allEvents.filter(s => s.oops).length;
+      document.getElementById('stats').classList.remove('hidden');
+      document.getElementById('player').classList.remove('hidden');
+
+      applyFilter(1);
+    });
+
+    // Rebuild the visible timeline, staying on (or just after) the step with original index `keepIdx`.
+    function applyFilter(keepIdx) {
+      const toolOnly = document.getElementById('toolOnly').checked;
+      // Oops steps stay visible even when filtering, so the toggle never hides a flag.
+      events = toolOnly ? allEvents.filter(s => s.isTool || s.oops) : allEvents;
+
+      const scrubber = document.getElementById('scrubber');
+      scrubber.max = Math.max(events.length - 1, 0);
+      renderChart();
+
+      if (!events.length) {
+        document.getElementById('stepCounter').textContent = 'No steps';
+        document.getElementById('stepCard').classList.add('hidden');
+        return;
+      }
+      document.getElementById('stepCard').classList.remove('hidden');
+      let i = events.findIndex(s => s.idx >= keepIdx);
+      if (i === -1) i = events.length - 1;
+      scrubber.value = i;
+      renderStep(i);
+    }
+
+    document.getElementById('toolOnly').addEventListener('change', () => {
+      const current = events[Number(document.getElementById('scrubber').value)];
+      applyFilter(current ? current.idx : 1);
+    });
+
+    function renderChart() {
+      const chart = document.getElementById('tokenChart');
+      chart.replaceChildren();
+      events.forEach((ev, i) => {
+        const bar = document.createElement('div');
+        // Height is relative to the peak; give zero-token steps a 2px stub so every step stays clickable.
+        const pct = peakTokens ? (ev.usage / peakTokens) * 100 : 0;
+        bar.style.height = ev.usage ? `${Math.max(pct, 2)}%` : '2px';
+        bar.className = 'token-bar flex-1 min-w-0 rounded-t-sm cursor-pointer opacity-50 hover:opacity-100 transition-opacity '
+          + (ev.oops ? 'bg-rose-500' : ev.usage ? 'bg-amber-400' : 'bg-zinc-700');
+        bar.title = `Step ${ev.idx} · ${ev.label} · ${ev.usage.toLocaleString()} tokens${ev.oops ? ` · ⚠️ ${ev.oops}` : ''}`;
+        bar.addEventListener('click', () => {
+          document.getElementById('scrubber').value = i;
+          renderStep(i);
+        });
+        chart.appendChild(bar);
+      });
+    }
+
+    document.getElementById('scrubber').addEventListener('input', (e) => {
+      renderStep(Number(e.target.value));
+    });
+
+    function renderStep(i) {
+      const ev = events[i];
+      const filtered = events.length !== allEvents.length;
+      document.getElementById('stepCounter').textContent = `Step ${ev.idx} / ${allEvents.length}`
+        + (filtered ? ` · ${i + 1} of ${events.length} shown` : '');
+      document.getElementById('stepBadge').textContent = ev.label;
+      document.getElementById('stepContent').textContent = ev.detail;
+      const t = ev.tokens;
+      document.getElementById('stepMeta').textContent = t
+        ? `Context: ${t.total.toLocaleString()} tokens (input ${t.input.toLocaleString()} · cache read ${t.cacheRead.toLocaleString()} · cache write ${t.cacheWrite.toLocaleString()})`
+        : 'User / tool event';
+
+      document.querySelectorAll('#tokenChart .token-bar').forEach((bar, j) => {
+        bar.classList.toggle('opacity-50', j !== i);
+        bar.classList.toggle('ring-1', j === i);
+        bar.classList.toggle('ring-zinc-100', j === i);
+      });
+
+      const oopsEl = document.getElementById('oopsBadge');
+      if (ev.oops) {
+        oopsEl.textContent = `⚠️ ${ev.oops}`;
+        oopsEl.classList.remove('hidden');
+      } else {
+        oopsEl.classList.add('hidden');
+      }
+    }
+  </script>
+</body>
+</html>

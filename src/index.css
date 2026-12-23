@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/ibm-plex-mono/600.css";
+
+@theme {
+  --font-sans: "Space Grotesk Variable", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-paper: #f6f4ef;
+  --color-card: #fffdf9;
+  --color-ink: #18181b;
+  --color-muted: #6b6760;
+  --color-line: #e2ddd2;
+  --color-tangerine: #ff5a1f;
+  --color-emerald: #10b981;
+
+  /* Context-chart encoding: one colour per kind of input token. */
+  --color-cache-read: #d6d0c4;
+  --color-cache-write: #18181b;
+  --color-fresh: #10b981;
+
+  --shadow-hard: 4px 4px 0 var(--color-ink);
+  --shadow-hard-sm: 2px 2px 0 var(--color-ink);
+}
+
+/* Tactile surfaces: ink outline and a hard offset shadow. */
+@utility card {
+  background-color: var(--color-card);
+  border: 2px solid var(--color-ink);
+  border-radius: 14px;
+  box-shadow: var(--shadow-hard);
+}
+
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 2px solid var(--color-ink);
+  border-radius: 10px;
+  padding: 0.5rem 0.95rem;
+  font-weight: 600;
+  font-size: 0.875rem;
+  box-shadow: var(--shadow-hard-sm);
+  transition: transform 80ms ease, box-shadow 80ms ease, background-color 120ms;
+  &:hover { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--color-ink); }
+  &:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--color-ink); }
+  &:disabled { opacity: 0.4; transform: none; box-shadow: var(--shadow-hard-sm); cursor: not-allowed; }
+}
+
+@layer base {
+  html { color-scheme: light; }
+  body {
+    @apply bg-paper font-sans text-ink antialiased;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-tangerine);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  ::selection { background: rgb(255 90 31 / 0.25); }
+}
+
+/* Pulsing tangerine halo for oops flags. */
+@keyframes oops-pulse {
+  0%, 100% { box-shadow: 4px 4px 0 var(--color-tangerine), 0 0 0 0 rgb(255 90 31 / 0.35); }
+  50%      { box-shadow: 4px 4px 0 var(--color-tangerine), 0 0 0 7px rgb(255 90 31 / 0); }
+}
+.oops-glow { border-color: var(--color-tangerine) !important; animation: oops-pulse 1.8s ease-out infinite; }
+
+/* Range input: ink track, chunky thumb. */
+.scrubber { -webkit-appearance: none; appearance: none; height: 22px; background: transparent; cursor: pointer; }
+.scrubber::-webkit-slider-runnable-track { height: 4px; background: var(--color-ink); border-radius: 2px; }
+.scrubber::-moz-range-track { height: 4px; background: var(--color-ink); border-radius: 2px; }
+.scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 22px; margin-top: -9px;
+  background: var(--color-tangerine); border: 2px solid var(--color-ink); border-radius: 4px;
+}
+.scrubber::-moz-range-thumb { width: 10px; height: 18px; background: var(--color-tangerine); border: 2px solid var(--color-ink); border-radius: 4px; }
+
+/* Thermal paper: serrated top and bottom, faint grain. */
+.receipt-paper {
+  --tooth: 10px;
+  background-color: #fbfaf6;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.1  0 0 0 0 0.09  0 0 0 0 0.08  0 0 0 0.07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(180deg, rgb(0 0 0 / 0.025), transparent 18%, transparent 82%, rgb(0 0 0 / 0.03));
+  mask:
+    conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / var(--tooth) 51% repeat-x,
+    conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / var(--tooth) 51% repeat-x;
+}
+
+/* Ink stamp: uneven coverage, like a real rubber stamp. */
+.ink-stamp {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.4' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -2.4 1.9'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E");
+  mix-blend-mode: multiply;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oops-glow { animation: none; }
+}
+
+/* Pulsing ring on Play right after a trace loads, until the user plays or scrubs. */
+@keyframes play-hint-ring {
+  0% { box-shadow: 2px 2px 0 #18181b, 0 0 0 0 rgba(255, 90, 31, 0.55); }
+  70% { box-shadow: 2px 2px 0 #18181b, 0 0 0 9px rgba(255, 90, 31, 0); }
+  100% { box-shadow: 2px 2px 0 #18181b, 0 0 0 0 rgba(255, 90, 31, 0); }
+}
+.play-hint { animation: play-hint-ring 1.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .play-hint { animation: none; box-shadow: 2px 2px 0 #18181b, 0 0 0 3px #ff5a1f; }
+}

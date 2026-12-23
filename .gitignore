@@ -1,0 +1,20 @@
+# Dependencies and build output
+node_modules/
+dist/
+dist-cli/
+*.tsbuildinfo
+
+# Session transcripts contain local paths and conversation text. Never commit them.
+# (The demo trace is generated in code: src/lib/demoTrace.ts.)
+*.jsonl
+*.jsonl.*
+*.trace.json
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
