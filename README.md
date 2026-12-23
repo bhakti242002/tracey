@@ -1,4 +1,5 @@
 # Tracey
+Live: https://tracey-dun.vercel.app/
 
 Tracey replays a Claude Code session log and tells you where it went wrong: which tool outputs ate the context window, which reads were wasted, and where the agent got stuck in an edit-and-fail loop. A small robot acts out the session and hands you an itemised receipt at the end. Runs entirely in the browser or your terminal; nothing is uploaded.
 
