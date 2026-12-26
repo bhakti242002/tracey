@@ -20,15 +20,47 @@ function deepMap(v: unknown, f: (s: string) => string): unknown {
   return v
 }
 
-export function anonymizeTrace(trace: TraceSession): TraceSession {
-  // Collect every path the agent touched, in order of first appearance.
-  const placeholders = new Map<string, string>()
-  let files = 0
-  let dirs = 0
+/** What a session needs redacted: the paths its tools touched, usernames seen in home-folder paths, and its working directory. */
+export interface RedactionHints {
+  paths: string[]
+  users: string[]
+  cwd: string | null
+}
+
+export function redactionHints(trace: TraceSession): RedactionHints {
+  const paths: string[] = []
+  const seen = new Set<string>()
   for (const s of trace.steps) {
     for (const key of PATH_KEYS) {
       const p = s.input?.[key]
-      if (typeof p !== 'string' || !p.trim() || placeholders.has(p)) continue
+      if (typeof p !== 'string' || !p.trim() || seen.has(p)) continue
+      seen.add(p)
+      paths.push(p)
+    }
+  }
+  const users = new Set<string>()
+  for (const s of trace.steps) for (const m of (s.detail + s.raw).matchAll(HOME)) if (m[1].length >= 3) users.add(m[1])
+  return { paths, users: [...users], cwd: trace.cwd }
+}
+
+/**
+ * One scrubber for one or many sessions. Placeholders are numbered across all of them in order,
+ * so the same file gets the same placeholder everywhere: in the project summary and in each replay.
+ */
+export function makeScrubber(hints: RedactionHints[]): (s: string) => string {
+  // Every path the agent touched, in order of first appearance.
+  const placeholders = new Map<string, string>()
+  let files = 0
+  let dirs = 0
+  for (const h of hints) {
+    for (const p of h.paths) {
+      if (placeholders.has(p)) continue
+      // The same file spelled with the other slash style shares a placeholder.
+      const twin = placeholders.get(p.replace(/\\/g, '/')) ?? placeholders.get(p.replace(/\//g, '\\'))
+      if (twin) {
+        placeholders.set(p, twin)
+        continue
+      }
       const name = basename(p)
       const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : ''
       placeholders.set(p, ext ? `file_${letters(files++)}${ext}` : `dir_${letters(dirs++)}`)
@@ -42,26 +74,27 @@ export function anonymizeTrace(trace: TraceSession): TraceSession {
     if (p.includes('\\')) replacements.set(p.replace(/\\/g, '/'), ph)
   }
 
-  // The project folder (from the session's working directory) becomes "project".
-  const project = trace.cwd ? basename(trace.cwd) : null
-
-  // Usernames from home-folder paths also show up on their own (ls output, Claude Code project folder names).
-  const users = new Set<string>()
-  for (const s of trace.steps) for (const m of (s.detail + s.raw).matchAll(HOME)) if (m[1].length >= 3) users.add(m[1])
-
   const keys = [...replacements.keys()].sort((a, b) => b.length - a.length)
   const re = keys.length ? bounded(keys.map(escapeRe).join('|')) : null
-  // Usernames and the project name get a looser boundary: Claude Code folder names glue them on with dashes (C--Users-name-project).
-  const loose = new Map<string, string>([...users].map((u) => [u, 'user']))
-  if (project && project.length >= 3) loose.set(project, 'project')
+  // Usernames and project folder names (from each session's working directory) get a looser
+  // boundary: Claude Code folder names glue them on with dashes (C--Users-name-project).
+  const loose = new Map<string, string>()
+  for (const h of hints) for (const u of h.users) loose.set(u, 'user')
+  for (const h of hints) {
+    const project = h.cwd ? basename(h.cwd) : null
+    if (project && project.length >= 3 && !loose.has(project)) loose.set(project, 'project')
+  }
   const looseKeys = [...loose.keys()].sort((a, b) => b.length - a.length)
   const userRe = looseKeys.length ? new RegExp(`(?<![A-Za-z0-9])(?:${looseKeys.map(escapeRe).join('|')})(?![A-Za-z0-9])`, 'g') : null
-  const scrub = (s: string) => {
+  return (s: string) => {
     let out = re ? s.replace(re, (m) => replacements.get(m) ?? m) : s
     out = out.replace(HOME, '~')
     return userRe ? out.replace(userRe, (m) => loose.get(m) ?? m) : out
   }
+}
 
+/** Redact a trace. Pass a project-wide scrubber to keep placeholders consistent across sessions. */
+export function anonymizeTrace(trace: TraceSession, scrub: (s: string) => string = makeScrubber([redactionHints(trace)])): TraceSession {
   const scrubFlag = (f: OopsFlag): OopsFlag => ({ ...f, message: scrub(f.message), file: f.file && scrub(f.file) })
 
   const steps: TraceStep[] = trace.steps.map((s) => {

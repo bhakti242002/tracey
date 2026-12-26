@@ -1,10 +1,11 @@
 import { MotionConfig } from 'framer-motion'
-import { ClipboardPaste, Eye, EyeOff, FileUp, Play, ReceiptText, Volume2, VolumeX } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ClipboardPaste, Eye, EyeOff, FileUp, FolderOpen, Play, ReceiptText, Volume2, VolumeX } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ContextChart } from './components/ContextChart'
 import { EmptyState } from './components/EmptyState'
 import { ErrorBanner } from './components/ErrorBanner'
 import { PasteModal } from './components/PasteModal'
+import { ProjectSummary } from './components/ProjectSummary'
 import { FlagsPanel } from './components/FlagsPanel'
 import { OffendersPanel } from './components/OffendersPanel'
 import { Finale } from './components/receipt/Finale'
@@ -12,7 +13,9 @@ import { AgentRoom } from './components/room/AgentRoom'
 import { StepCard } from './components/StepCard'
 import { Transport } from './components/Transport'
 import { usePlayback } from './hooks/usePlayback'
-import { anonymizeTrace } from './lib/anonymize'
+import { anonymizeTrace, makeScrubber } from './lib/anonymize'
+import { filesFromDrop, filesFromFolderInput, type Picked } from './lib/collectFiles'
+import { buildProject, type Project } from './lib/project'
 import { contextAt } from './lib/context'
 import { DEMO_FILENAME, demoTraceJsonl } from './lib/demoTrace'
 import { duration, fmt, pct } from './lib/format'
@@ -25,9 +28,12 @@ interface Loaded {
   text: string
   filename: string
   loadedAt: number
+  /** Set when this session was opened from the project summary. */
+  projectIndex?: number
 }
 
-type View = '#demo' | '#session'
+type View = '#demo' | '#session' | '#project'
+type Tab = 'project' | 'replay'
 type FinaleState = 'off' | 'walking' | 'open'
 
 /** How long the agent takes to walk to the front before the receipt appears. */
@@ -52,14 +58,35 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   const [soundOn, setSoundOn] = useState(false) // muted by default
   const [blur, setBlur] = useState(false)
+  /** Several sessions opened at once: the cross-session summary, with one session in the replay tab. */
+  const [project, setProject] = useState<Project | null>(null)
+  const [tab, setTab] = useState<Tab>('replay')
+  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null)
+  const projectRef = useRef<Project | null>(null)
+  projectRef.current = project
   const fileRef = useRef<HTMLInputElement>(null)
+  const folderRef = useRef<HTMLInputElement>(null)
+  useEffect(() => folderRef.current?.setAttribute('webkitdirectory', ''), [])
   /** The last opened file, so Forward after Back can restore #session. */
   const lastFile = useRef<{ text: string; name: string } | null>(null)
   const finaleTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   // What the page shows: the trace as parsed, or with file paths swapped for placeholders.
-  const trace = useMemo(() => (loaded ? (blur ? anonymizeTrace(loaded.trace) : loaded.trace) : null), [loaded, blur])
-  const filename = loaded ? (blur && loaded.filename !== DEMO_FILENAME ? 'session.jsonl' : loaded.filename) : ''
+  // In a project, one redaction map covers every session, so placeholders match the summary table.
+  const projectScrub = useMemo(() => (project ? makeScrubber(project.hints) : null), [project])
+  const trace = useMemo(() => {
+    if (!loaded) return null
+    if (!blur) return loaded.trace
+    return anonymizeTrace(loaded.trace, loaded.projectIndex !== undefined && projectScrub ? projectScrub : undefined)
+  }, [loaded, blur, projectScrub])
+  const filename = loaded
+    ? blur && loaded.filename !== DEMO_FILENAME
+      ? loaded.projectIndex !== undefined
+        ? `Session ${loaded.projectIndex + 1}`
+        : 'session.jsonl'
+      : loaded.filename
+    : ''
+  const showProject = !!project && tab === 'project'
   const allSteps = useMemo(() => trace?.steps ?? [], [trace])
   const steps = useMemo(() => (toolOnly ? allSteps.filter((s) => isToolStep(s) || s.oops) : allSteps), [allSteps, toolOnly])
   const flags = useMemo(() => allSteps.filter((s) => s.oops), [allSteps])
@@ -114,7 +141,7 @@ export default function App() {
 
   /** Validate and load a trace. On failure, nothing changes on screen and the reason is returned. */
   const load = useCallback(
-    (text: string, filename: string, view: View | null): string | null => {
+    (text: string, filename: string, view: View | null, projectIndex?: number): string | null => {
       const check = parseTraceText(text)
       if (!check.ok) return check.reason
       const trace = check.session
@@ -123,7 +150,7 @@ export default function App() {
       closeFinale()
       setToolOnly(false)
       setIndexForNewLength(0)
-      setLoaded({ trace, text, filename, loadedAt: Date.now() })
+      setLoaded({ trace, text, filename, loadedAt: Date.now(), projectIndex })
       setPlayHint(true)
       if (view) enterView(view)
       return null
@@ -139,8 +166,10 @@ export default function App() {
       try {
         const text = await file.text()
         const err = load(text, file.name, '#session')
-        if (err) fail(err)
-        else lastFile.current = { text, name: file.name }
+        if (err) return fail(err)
+        lastFile.current = { text, name: file.name }
+        setProject(null)
+        setTab('replay')
       } catch {
         fail('The browser couldn’t read that file. Check that it isn’t open in another program, then try again.')
       }
@@ -150,14 +179,88 @@ export default function App() {
 
   const loadDemo = useCallback(() => {
     load(demoTraceJsonl(), DEMO_FILENAME, '#demo')
+    setProject(null)
+    setTab('replay')
   }, [load])
+
+  /** One file replays; several (or a folder) build a project summary across sessions. */
+  const openPicked = useCallback(
+    async ({ files, fromFolder, folderName }: Picked) => {
+      if (!files.length) {
+        if (fromFolder) setError({ title: 'No sessions in that folder', reason: 'It has no .jsonl files. Claude Code keeps sessions in ~/.claude/projects/<project>/.' })
+        return
+      }
+      if (files.length === 1 && !fromFolder) return openFile(files[0])
+      setError(null)
+      setPlaying(false)
+      closeFinale()
+      let p: Project
+      try {
+        setBusy({ done: 0, total: files.length })
+        p = await buildProject(files, folderName, (done, total) => setBusy({ done, total }))
+      } finally {
+        setBusy(null)
+      }
+      const skippedNote = p.skipped.length ? `${p.skipped.length} of ${files.length} files weren’t sessions. First problem: ${p.skipped[0].name}: ${p.skipped[0].reason}` : ''
+      if (!p.sessions.length) return setError({ title: 'None of those files are Claude Code sessions', reason: skippedNote })
+      const newest = p.sessions.length - 1
+      let text: string
+      try {
+        text = await p.sessions[newest].read()
+      } catch {
+        return setError({ title: `Couldn’t read ${p.sessions[newest].name}`, reason: 'The browser lost access to the file. Try opening it again.' })
+      }
+      if (p.sessions.length === 1) {
+        // Only one real session among them: just replay it.
+        load(text, p.sessions[0].name, '#session')
+        lastFile.current = { text, name: p.sessions[0].name }
+        setProject(null)
+        setTab('replay')
+        if (skippedNote) setError({ title: 'Opened the only session among those files', reason: skippedNote })
+        return
+      }
+      setProject(p)
+      setTab('project')
+      load(text, p.sessions[newest].name, null, newest)
+      enterView('#project')
+      window.scrollTo(0, 0)
+    },
+    [openFile, load, setPlaying, closeFinale],
+  )
+
+  /** From the project summary: replay one session, optionally at a step. */
+  const openProjectSession = async (i: number, stepIdx?: number) => {
+    if (!project) return
+    const ps = project.sessions[i]
+    if (loaded?.projectIndex !== i) {
+      let text: string
+      try {
+        text = await ps.read()
+      } catch {
+        return setError({ title: `Couldn’t read ${blur ? `Session ${i + 1}` : ps.name}`, reason: 'The browser lost access to the file. Open the folder again.' })
+      }
+      const err = load(text, ps.name, null, i)
+      if (err) return setError({ title: `Couldn’t load ${blur ? `Session ${i + 1}` : ps.name}`, reason: err })
+      if (stepIdx) setIndexForNewLength(stepIdx - 1)
+    } else if (stepIdx) {
+      jumpToStep(stepIdx)
+    }
+    setTab('replay')
+    window.scrollTo(0, 0)
+  }
 
   /** Pasted text goes through the same validator as files. Returns an error for the modal to show. */
   const loadPasted = (text: string): string | null => {
     // Reloading the session's own JSONL unchanged keeps its name.
     const name = loaded && text === loaded.text ? loaded.filename : 'pasted.jsonl'
+    const reload = !!loaded && text === loaded.text
+    if (reload && project) return load(text, name, null, loaded.projectIndex) // stay in the project
     const err = load(text, name, loaded?.filename === DEMO_FILENAME && name === DEMO_FILENAME ? '#demo' : '#session')
-    if (!err) lastFile.current = { text, name }
+    if (!err) {
+      lastFile.current = { text, name }
+      setProject(null)
+      setTab('replay')
+    }
     return err
   }
   const openPaste = () => {
@@ -170,6 +273,7 @@ export default function App() {
     else {
       history.replaceState(null, '', location.pathname + location.search)
       setLoaded(null)
+      setProject(null)
       closeFinale()
     }
   }
@@ -188,6 +292,8 @@ export default function App() {
       const err = load(text, name, null)
       if (err) return fail(err)
       lastFile.current = { text, name }
+      setProject(null)
+      setTab('replay')
       history.replaceState({ view: '#session' }, '', '#session')
     } catch {
       fail('This page wasn’t opened by \`tracey --open\`, or that server has stopped.')
@@ -201,10 +307,14 @@ export default function App() {
       closeFinale()
       if (location.hash === '#cli') void loadFromCli()
       else if (location.hash === '#demo') load(demoTraceJsonl(), DEMO_FILENAME, null)
-      else if (location.hash === '#session' && lastFile.current) load(lastFile.current.text, lastFile.current.name, null)
-      else {
+      else if (location.hash === '#project' && projectRef.current) setTab('project')
+      else if (location.hash === '#session' && lastFile.current) {
+        load(lastFile.current.text, lastFile.current.name, null)
+        setProject(null)
+      } else {
         if (location.hash) history.replaceState(null, '', location.pathname + location.search)
         setLoaded(null)
+        setProject(null)
       }
     }
     if (location.hash) sync()
@@ -260,7 +370,7 @@ export default function App() {
 
   // Keyboard shortcuts.
   useEffect(() => {
-    if (!loaded || finale === 'open' || pasteOpen) return
+    if (!loaded || finale === 'open' || pasteOpen || showProject || busy) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const t = e.target as HTMLElement
@@ -300,7 +410,7 @@ export default function App() {
       e.preventDefault()
       depth = 0
       setDragging(false)
-      openFile(e.dataTransfer?.files[0])
+      if (e.dataTransfer) void filesFromDrop(e.dataTransfer).then(openPicked)
     }
     window.addEventListener('dragenter', enter)
     window.addEventListener('dragleave', leave)
@@ -312,15 +422,20 @@ export default function App() {
       window.removeEventListener('dragover', over)
       window.removeEventListener('drop', drop)
     }
-  }, [openFile])
+  }, [openPicked])
 
   const s = trace?.summary
+  const replayLayout = !!loaded && !busy && !showProject
 
   return (
     <MotionConfig reducedMotion="user">
       <div
         className={`mx-auto min-h-screen px-4 sm:px-6 ${
-          loaded ? 'max-w-[92rem] pb-8 lg:flex lg:h-screen lg:min-h-0 lg:flex-col lg:overflow-hidden lg:pb-4' : 'max-w-6xl pb-16'
+          replayLayout
+            ? 'max-w-[92rem] pb-8 lg:flex lg:h-screen lg:min-h-0 lg:flex-col lg:overflow-hidden lg:pb-4'
+            : project
+              ? 'max-w-[92rem] pb-16'
+              : 'max-w-6xl pb-16'
         }`}
       >
         <header className={`flex shrink-0 items-center justify-between gap-4 ${loaded ? 'py-4 lg:py-3' : 'py-5'}`}>
@@ -328,7 +443,7 @@ export default function App() {
             Tracey
           </button>
           <nav className="flex items-center gap-1.5 sm:gap-2.5">
-            {loaded && (
+            {(loaded || project) && (
               <button
                 type="button"
                 onClick={() => setBlur(!blur)}
@@ -342,10 +457,12 @@ export default function App() {
             )}
             {loaded && (
               <>
-              <button type="button" onClick={startFinale} className="btn bg-tangerine !py-1.5">
-                <ReceiptText size={15} />
-                <span className="hidden sm:inline">Session receipt</span>
-              </button>
+              {!showProject && (
+                <button type="button" onClick={startFinale} className="btn bg-tangerine !py-1.5">
+                  <ReceiptText size={15} />
+                  <span className="hidden sm:inline">Session receipt</span>
+                </button>
+              )}
               {loaded.filename !== DEMO_FILENAME && (
                 <button type="button" onClick={loadDemo} className="btn bg-card !py-1.5">
                   <Play size={13} fill="currentColor" />
@@ -356,7 +473,16 @@ export default function App() {
                 <ClipboardPaste size={15} />
                 <span className="hidden lg:inline">Paste JSONL</span>
               </button>
-              <button type="button" onClick={() => fileRef.current?.click()} className="btn bg-ink text-paper !py-1.5">
+              <button
+                type="button"
+                onClick={() => folderRef.current?.click()}
+                className="btn hidden bg-card !py-1.5 sm:inline-flex"
+                title="Open a project folder to find what repeats across its sessions"
+              >
+                <FolderOpen size={15} />
+                <span className="hidden xl:inline">Open folder</span>
+              </button>
+              <button type="button" onClick={() => fileRef.current?.click()} className="btn bg-ink text-paper !py-1.5" title="Open one session, or select several for a project summary">
                 <FileUp size={15} />
                 <span className="hidden sm:inline">Open file</span>
               </button>
@@ -376,9 +502,19 @@ export default function App() {
           <input
             ref={fileRef}
             type="file"
+            multiple
             className="hidden"
             onChange={(e) => {
-              openFile(e.target.files?.[0])
+              void openPicked({ files: [...(e.target.files ?? [])], fromFolder: false, folderName: null })
+              e.target.value = ''
+            }}
+          />
+          <input
+            ref={folderRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => {
+              void openPicked(filesFromFolderInput(e.target.files))
               e.target.value = ''
             }}
           />
@@ -386,8 +522,40 @@ export default function App() {
 
         <ErrorBanner error={error} onDismiss={() => setError(null)} onPaste={openPaste} />
 
-        {!loaded || !trace || !s || !step ? (
-          <EmptyState dragging={dragging} onOpen={() => fileRef.current?.click()} onDemo={loadDemo} onPaste={openPaste} />
+        {project && !busy && (
+          <div role="tablist" aria-label="Project views" className="mb-4 flex w-fit max-w-full shrink-0 overflow-hidden rounded-[10px] border-2 border-ink bg-card shadow-[2px_2px_0_#18181b]">
+            <TabButton active={tab === 'project'} onClick={() => setTab('project')}>
+              <FolderOpen size={14} aria-hidden />
+              Project summary
+              <span className="font-mono text-xs opacity-70">{project.report.sessions.length}</span>
+            </TabButton>
+            <TabButton active={tab === 'replay'} onClick={() => setTab('replay')}>
+              <Play size={12} fill="currentColor" aria-hidden />
+              <span className="max-w-[14rem] truncate">Replay{loaded ? `: ${filename}` : ''}</span>
+            </TabButton>
+          </div>
+        )}
+
+        {busy ? (
+          <section role="status" className="card mx-auto mt-10 max-w-md p-6 text-center">
+            <p className="font-bold">Reading sessions</p>
+            <p className="mt-1 font-mono text-sm text-muted">
+              {fmt(Math.min(busy.done + 1, busy.total))} of {fmt(busy.total)}
+            </p>
+            <div className="mt-4 h-2 overflow-hidden rounded-full border-2 border-ink bg-paper" aria-hidden>
+              <div className="h-full bg-tangerine transition-[width]" style={{ width: `${(busy.done / Math.max(busy.total, 1)) * 100}%` }} />
+            </div>
+          </section>
+        ) : showProject && project ? (
+          <ProjectSummary project={project} scrub={blur ? projectScrub : null} currentSession={loaded?.projectIndex ?? null} onOpen={openProjectSession} />
+        ) : !loaded || !trace || !s || !step ? (
+          <EmptyState
+            dragging={dragging}
+            onOpen={() => fileRef.current?.click()}
+            onOpenFolder={() => folderRef.current?.click()}
+            onDemo={loadDemo}
+            onPaste={openPaste}
+          />
         ) : (
           // Desktop: one screen, no page scroll. Stage, transport and chart on the left; the step
           // card and context offenders in an independently scrolling sidebar on the right.
@@ -465,6 +633,20 @@ export default function App() {
         <Finale open={finale === 'open'} onClose={closeFinale} trace={trace} filename={filename} soundOn={soundOn} blur={blur} onBlur={setBlur} />
       )}
     </MotionConfig>
+  )
+}
+
+function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`flex min-w-0 items-center gap-1.5 border-ink px-3.5 py-1.5 text-sm font-semibold [&:not(:first-child)]:border-l-2 ${active ? 'bg-ink text-paper' : 'hover:bg-paper'}`}
+    >
+      {children}
+    </button>
   )
 }
 

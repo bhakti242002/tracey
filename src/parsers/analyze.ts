@@ -136,6 +136,7 @@ export function analyze(out: AdapterOutput, agent: AgentId, skippedLines: number
   let cycles = 0
   let editPending = false
   let loopFlag: OopsFlag | null = null
+  let loopSteps: number[] = [] // the failing-run results in the current streak
   for (const s of steps) {
     if (s.kind !== 'tool_use') continue
     if (MUTATING_TOOLS.has(s.tool ?? '')) {
@@ -144,16 +145,20 @@ export function analyze(out: AdapterOutput, agent: AgentId, skippedLines: number
         loopFile = path
         cycles = 0
         loopFlag = null
+        loopSteps = []
       }
       editPending = true
-    } else if (RUN_TOOLS.has(s.tool ?? '') && editPending) {
-      editPending = false
+    } else if (RUN_TOOLS.has(s.tool ?? '')) {
       const result = s.toolUseId ? resultFor.get(s.toolUseId) : undefined
+      // A failing re-run with no edit since the last one isn't a new cycle; it doesn't end the loop either.
+      if (!editPending && result?.isError) continue
+      editPending = false
       if (result?.isError) {
         cycles++
+        loopSteps.push(result.idx)
         const message = `Thrash loop on ${basename(loopFile ?? 'a file')}: ${cycles} edit → failing run cycles in a row`
         if (cycles >= 2 && !loopFlag) {
-          loopFlag = { type: 'THRASH_LOOP', message, file: loopFile ?? undefined, cycles }
+          loopFlag = { type: 'THRASH_LOOP', message, file: loopFile ?? undefined, cycles, steps: loopSteps }
           flag(result, loopFlag)
         } else if (loopFlag) {
           loopFlag.cycles = cycles
@@ -163,6 +168,7 @@ export function analyze(out: AdapterOutput, agent: AgentId, skippedLines: number
         loopFile = null
         cycles = 0
         loopFlag = null
+        loopSteps = []
       }
     }
   }

@@ -2,58 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { demoTraceJsonl } from '../lib/demoTrace'
 import { estimateCost } from '../lib/cost'
 import { openCode } from './openCode'
-import { parseTraceText, type TraceSession } from './index'
-
-// ---- Fixture builders ----------------------------------------------------------------------
-// Claude Code writes one JSONL entry per content block. Entries from the same API call share
-// message.id and each repeats the call's full usage, so asst() reproduces that exactly.
-
-type Json = Record<string, any>
-let seq = 0
-const ts = () => new Date(Date.UTC(2026, 0, 1, 12, 0, seq++)).toISOString()
-
-/** usage for one API call: cache read, cache write, fresh input, output. */
-const U = (cacheRead: number, cacheWrite: number, input = 3, output = 100) => ({
-  input_tokens: input,
-  cache_read_input_tokens: cacheRead,
-  cache_creation_input_tokens: cacheWrite,
-  output_tokens: output,
-})
-
-const user = (text: string): Json => ({ type: 'user', timestamp: ts(), message: { role: 'user', content: text } })
-
-function asst(id: string, usage: Json, ...blocks: Json[]): Json[] {
-  return blocks.map((b) => ({
-    type: 'assistant',
-    timestamp: ts(),
-    message: { id, role: 'assistant', model: 'claude-sonnet-5-6', content: [b], usage },
-  }))
-}
-
-const use = (id: string, name: string, input: Json): Json => ({ type: 'tool_use', id, name, input })
-
-const result = (toolUseId: string, content: string, isError = false): Json => ({
-  type: 'user',
-  timestamp: ts(),
-  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, is_error: isError }] },
-})
-
-const jsonl = (...entries: (Json | Json[])[]) => entries.flat().map((e) => JSON.stringify(e)).join('\n')
-
-function parse(text: string): TraceSession {
-  const r = parseTraceText(text)
-  if (!r.ok) throw new Error(`expected a valid trace, got: ${r.reason}`)
-  return r.session
-}
-
-const flagsOf = (s: TraceSession, type: string) => s.steps.filter((x) => x.flags.some((f) => f.type === type))
-
-/** A tool call made in its own API call, followed by its result. */
-let callNo = 0
-function toolCall(name: string, input: Json, out = 'ok', isError = false, usage = U(1000, 10)): Json[] {
-  const n = ++callNo
-  return [...asst(`msg_${n}`, usage, use(`tu_${n}`, name, input)), result(`tu_${n}`, out, isError)]
-}
+import { parseTraceText } from './index'
+import { asst, flagsOf, jsonl, parse, result, toolCall, ts, U, use, user } from '../test/fixtures'
 
 // ---- (a) Malformed lines and metadata noise ------------------------------------------------
 
@@ -238,6 +188,17 @@ describe('(d) thrash loops', () => {
   it('resets after a passing run', () => {
     const s = parse(jsonl(user('fix it'), edit(), failingTest(), edit(), passingTest(), edit(), failingTest()))
     expect(flagsOf(s, 'THRASH_LOOP')).toHaveLength(0)
+  })
+
+  it('resets after a passing re-run even with no edit just before it', () => {
+    const s = parse(jsonl(user('fix it'), edit(), failingTest(), edit(), failingTest(), passingTest(), edit(), failingTest(), edit(), failingTest()))
+    const loops = s.steps.flatMap((x) => x.flags.filter((f) => f.type === 'THRASH_LOOP'))
+    expect(loops.map((f) => f.cycles)).toEqual([2, 2])
+  })
+
+  it('does not count a failing re-run without an edit as a new cycle', () => {
+    const s = parse(jsonl(user('fix it'), edit(), failingTest(), failingTest(), edit(), failingTest()))
+    expect(flagsOf(s, 'THRASH_LOOP')[0]?.flags.find((f) => f.type === 'THRASH_LOOP')?.cycles).toBe(2)
   })
 
   it('resets when the edits move to another file', () => {

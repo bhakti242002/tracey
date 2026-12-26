@@ -18,6 +18,9 @@ node bin/tracey.mjs                    # newest session under ~/.claude/projects
 node bin/tracey.mjs path/to/session.jsonl
 node bin/tracey.mjs --open             # also open it in the web app on 127.0.0.1
 node bin/tracey.mjs --json             # machine-readable summary
+node bin/tracey.mjs ~/.claude/projects/<project>/   # repeats across a project's sessions
+node bin/tracey.mjs a.jsonl b.jsonl    # ...or across the sessions you name
+node bin/tracey.mjs --project          # ...or across the newest session's whole project
 ```
 
 `npm link` puts `tracey` on your PATH. The CLI finds the newest `.jsonl` under `%USERPROFILE%\.claude\projects` on Windows or `$HOME/.claude/projects` elsewhere, and prints steps, peak context, estimated cost, the top three context offenders, every flag and the verdict. It uses the same parser and analyzer as the web app (bundled into `dist-cli/core.js` by `vite.cli.config.ts`). `--open` serves `dist/` and that one session file on 127.0.0.1 only (`--port` to change the port, `--no-browser` to just print the URL).
@@ -25,6 +28,18 @@ node bin/tracey.mjs --json             # machine-readable summary
 Session files live in `~/.claude/projects/<project>/<session>.jsonl`. Open one (any file name works), drop it on the page, press **Paste JSONL** to paste its lines, or press **Watch demo**.
 
 Files and pasted text are checked by content, not extension: Tracey rejects binary data, text that isn't JSON lines, and JSON without Claude Code messages, and says which it was. The screen you were on stays as it was. Lines that aren't valid JSON inside an otherwise good log are skipped and counted. Bare API messages (`{"role": …, "content": …}` per line) and a single JSON array of entries also load. With a session open, **Paste JSONL** can also copy the original trace text.
+
+## Project summary: repeats across sessions
+
+Open several session files at once, or a whole project folder (**Open project folder**, or drop the folder on the page), and Tracey adds a **Project summary** tab next to the replay. It answers: what keeps burning tokens in this project?
+
+- **Repeated file reads**: `Read` calls grouped by file, with paths made relative to each session's working directory (so the same file matches across sessions, slash styles and clones). Flagged when read in 2+ sessions or costing over 30k tokens in total.
+- **Commands that keep failing**: failed `Bash` runs grouped by command, ignoring `cd … &&` prefixes, the working directory and output plumbing like `2>&1 | tail -20`. Flagged when they fail in 2+ sessions or 3+ times.
+- **Thrash loops by file**: edit → fail loops summed per file across the project. Flagged in 2+ sessions or 2+ loops.
+
+The ranked table lists the flagged items by the context their results added (cumulative Δ). Each row has chips for the sessions involved: click one to open that session in the replay tab at the item's first step. Sessions are numbered oldest first, by file modification time. **Blur filenames** uses one placeholder map for the whole project, so a file has the same placeholder in the table and in every replay. Files are parsed one at a time and only their summaries are kept, so large folders stay light; up to 400 files are read (the newest).
+
+The aggregation lives in `src/analysis/crossSession.ts` (`analyzeMultipleSessions`, or the incremental `createCrossSessionAccumulator`) and is shared by the web app and the CLI.
 
 ## The Agent Room
 
@@ -77,7 +92,7 @@ The three biggest contributors are listed beside the step card (click one to jum
 
 In order of severity:
 
-- **Thrash loop**: `Edit`/`Write` to a file, then a `Bash` run that fails, two or more cycles in a row on the same file. Reads in between don't break the loop; a passing run or an edit to another file does. Flagged once, on the second failing run, with the file name and cycle count.
+- **Thrash loop**: `Edit`/`Write` to a file, then a `Bash` run that fails, two or more cycles in a row on the same file. Reads in between don't break the loop, and neither does re-running a failing command without an edit; any passing run or an edit to another file does. Flagged once, on the second failing run, with the file name and cycle count.
 - **Failed run**: any `tool_result` with `is_error: true`.
 - **Wasted read**: a `Read` of the same file and line range (`offset`/`limit`) with no `Edit`/`Write` to that file since the last read. Paths are compared with `\` and `/` treated alike. A read that failed doesn't count as having read the file.
 - **Context bloat**: one tool result that added more than 5,000 tokens, or more than 25% of peak context (and at least 1,000).
@@ -91,6 +106,6 @@ In order of severity:
 
 ## Tests
 
-`npm test` runs `src/parsers/parseTrace.test.ts` (Vitest): malformed and metadata lines, parallel tool calls sharing a `message.id`, wasted-read rules, thrash-loop detection, cache math and exact Δ attribution, synthetic messages, the demo trace and adapter routing. CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every push and pull request.
+`npm test` runs `src/parsers/parseTrace.test.ts` (Vitest): malformed and metadata lines, parallel tool calls sharing a `message.id`, wasted-read rules, thrash-loop detection, cache math and exact Δ attribution, synthetic messages, the demo trace and adapter routing. `src/analysis/crossSession.test.ts` covers cross-session grouping, path and command normalisation, thresholds, jump targets and project-wide redaction. CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every push and pull request.
 
 `legacy/index.html` is the original single-file version (from when this was called agent-diff, before receipts and Tracey).

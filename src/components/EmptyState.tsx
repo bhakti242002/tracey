@@ -1,4 +1,4 @@
-import { ClipboardPaste, FileUp, Play } from 'lucide-react'
+import { ClipboardPaste, FileUp, FolderOpen, Play } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { contextAt } from '../lib/context'
 import { demoTraceJsonl } from '../lib/demoTrace'
@@ -9,13 +9,14 @@ import { AgentRoom } from './room/AgentRoom'
 interface Props {
   dragging: boolean
   onOpen: () => void
+  onOpenFolder: () => void
   onDemo: () => void
   onPaste: () => void
 }
 
 const LOOP_MS = 1700
 
-export function EmptyState({ dragging, onOpen, onDemo, onPaste }: Props) {
+export function EmptyState({ dragging, onOpen, onOpenFolder, onDemo, onPaste }: Props) {
   // The demo session plays silently on loop, so the agent is already at work when the page opens.
   const demo = useMemo(() => {
     const r = parseTraceText(demoTraceJsonl())
@@ -64,6 +65,10 @@ export function EmptyState({ dragging, onOpen, onDemo, onPaste }: Props) {
             <Play size={16} fill="currentColor" />
             Watch demo
           </button>
+          <button type="button" onClick={onOpenFolder} className="btn bg-card !px-5 !py-3 !text-base">
+            <FolderOpen size={17} />
+            Open project folder
+          </button>
           <button type="button" onClick={onPaste} className="btn bg-card !px-5 !py-3 !text-base">
             <ClipboardPaste size={17} />
             Paste JSONL
@@ -72,8 +77,8 @@ export function EmptyState({ dragging, onOpen, onDemo, onPaste }: Props) {
       </div>
 
       <p className="mt-10 border-t-2 border-dashed border-line pt-5 text-[13px] leading-relaxed text-muted">
-        Session files live in <code className="font-mono text-ink">~/.claude/projects/&lt;project&gt;/</code>. You can also drop one anywhere on this
-        page.
+        Session files live in <code className="font-mono text-ink">~/.claude/projects/&lt;project&gt;/</code>. Drop one anywhere on this page to replay it,
+        or drop several (or the whole folder) to see which files, commands and errors keep burning tokens across sessions.
       </p>
     </section>
   )

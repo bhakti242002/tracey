@@ -37,6 +37,8 @@ export interface OopsFlag {
   file?: string
   /** THRASH_LOOP: how many edit → failing-run cycles in a row. */
   cycles?: number
+  /** THRASH_LOOP: the failing-run result steps that make up the loop, in order. */
+  steps?: number[]
   /** CONTEXT_BLOAT: tokens this output added to context. */
   tokens?: number
 }
