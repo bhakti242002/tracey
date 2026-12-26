@@ -1,7 +1,17 @@
 # Tracey
-Live: https://tracey-dun.vercel.app/
+
+[![npm](https://img.shields.io/npm/v/tracey-ai)](https://www.npmjs.com/package/tracey-ai)
+
+Live: https://tracey-dun.vercel.app/ · npm: [tracey-ai](https://www.npmjs.com/package/tracey-ai)
+
+```sh
+npx tracey-ai          # summarise your newest Claude Code session
+npx tracey-ai --open   # replay it in the browser, updating live
+```
 
 Tracey replays a Claude Code session log and tells you where it went wrong: which tool outputs ate the context window, which reads were wasted, and where the agent got stuck in an edit-and-fail loop. A small robot acts out the session and hands you an itemised receipt at the end. Runs entirely in the browser or your terminal; nothing is uploaded.
+
+To work on Tracey itself:
 
 ```sh
 npm install
@@ -13,7 +23,7 @@ npm run build    # typecheck, static site in dist/, CLI core in dist-cli/
 ## Command line
 
 ```sh
-npx tracey-ai                             # no install: newest session under ~/.claude/projects
+npx tracey-ai                             # no install needed (Node 20+): newest session under ~/.claude/projects
 npx tracey-ai --open                      # ...and follow it live in the browser
 npm install -g tracey-ai                  # or install once; the command is `tracey`
 ```
