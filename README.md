@@ -16,14 +16,21 @@ npm run build    # typecheck, static site in dist/, CLI core in dist-cli/
 npm run build
 node bin/tracey.mjs                    # newest session under ~/.claude/projects
 node bin/tracey.mjs path/to/session.jsonl
-node bin/tracey.mjs --open             # also open it in the web app on 127.0.0.1
+node bin/tracey.mjs --open             # also open it in the web app on 127.0.0.1, live
+node bin/tracey.mjs <project>/ --open  # follow a whole project folder live
 node bin/tracey.mjs --json             # machine-readable summary
 node bin/tracey.mjs ~/.claude/projects/<project>/   # repeats across a project's sessions
 node bin/tracey.mjs a.jsonl b.jsonl    # ...or across the sessions you name
 node bin/tracey.mjs --project          # ...or across the newest session's whole project
 ```
 
-`npm link` puts `tracey` on your PATH. The CLI finds the newest `.jsonl` under `%USERPROFILE%\.claude\projects` on Windows or `$HOME/.claude/projects` elsewhere, and prints steps, peak context, estimated cost, the top three context offenders, every flag and the verdict. It uses the same parser and analyzer as the web app (bundled into `dist-cli/core.js` by `vite.cli.config.ts`). `--open` serves `dist/` and that one session file on 127.0.0.1 only (`--port` to change the port, `--no-browser` to just print the URL).
+`npm link` puts `tracey` on your PATH. The CLI finds the newest `.jsonl` under `%USERPROFILE%\.claude\projects` on Windows or `$HOME/.claude/projects` elsewhere, and prints steps, peak context, estimated cost, the top three context offenders, every flag and the verdict. It uses the same parser and analyzer as the web app (bundled into `dist-cli/core.js` by `vite.cli.config.ts`). `--open` serves `dist/` and the session file (or folder) you chose on 127.0.0.1 only (`--port` to change the port, `--no-browser` to just print the URL).
+
+### Live tailing
+
+With `--open`, Tracey keeps watching what you opened while the agent works, and the page updates as new lines are written. A pill next to the wordmark says **Live**, **Reconnecting…** (the CLI stopped; it catches up when it's back) or **Offline**. Leave the timeline on the last step and it follows new steps; anywhere else it keeps your place. For a folder, the Project summary is recomputed as sessions grow and new ones appear.
+
+Under the hood (`bin/lib/live.mjs`, no dependencies): `fs.watch` on the file's folder (recursive for a project folder, debounced, with a 2 s safety poll) and a byte offset per file. Each change reads only the bytes past that offset, sends only complete lines (an unfinished last line waits for its newline), and starts over if the file shrank. `GET /events` is a Server-Sent Events stream: `hello` (files and offsets, sent on every connect), `session-lines` (`{file, from, to, lines}`), `session-added`, `session-reset` and `session-removed`, plus a `: ping` comment every 15 s. Because every event carries its byte range, the page drops repeats and fetches anything it missed after a reconnect from `/__tracey/file?name=…&from=…`. Opened any other way (a static host, `npm run dev`), the page says it isn't connected and opens no stream.
 
 Session files live in `~/.claude/projects/<project>/<session>.jsonl`. Open one (any file name works), drop it on the page, press **Paste JSONL** to paste its lines, or press **Watch demo**.
 
@@ -37,7 +44,7 @@ Open several session files at once, or a whole project folder (**Open project fo
 - **Commands that keep failing**: failed `Bash` runs grouped by command, ignoring `cd … &&` prefixes, the working directory and output plumbing like `2>&1 | tail -20`. Flagged when they fail in 2+ sessions or 3+ times.
 - **Thrash loops by file**: edit → fail loops summed per file across the project. Flagged in 2+ sessions or 2+ loops.
 
-The ranked table lists the flagged items by the context their results added (cumulative Δ). Each row has chips for the sessions involved: click one to open that session in the replay tab at the item's first step. Sessions are numbered oldest first, by file modification time. **Blur filenames** uses one placeholder map for the whole project, so a file has the same placeholder in the table and in every replay. Files are parsed one at a time and only their summaries are kept, so large folders stay light; up to 400 files are read (the newest).
+The summary shows totals (sessions, estimated cost, tokens processed, failed runs, wasted reads) and ranks the recurring files by the context their reads added (cumulative Δ), with the tokens wasted on duplicate reads. Each row has S1, S2, … badges for the sessions that read the file: click one to open that session in the replay tab at that read. Sessions are numbered oldest first by their own timestamps, and the sessions table shows each one's flags and receipt verdict. Hidden and system files such as `.DS_Store` are ignored; other files that aren't sessions are counted and listed. **Blur filenames** uses one placeholder map for the whole project, so a file has the same placeholder in the table and in every replay. Up to 400 files (and 300 MB) are read, newest first; the parsed sessions stay in memory so jumping into one is instant.
 
 The aggregation lives in `src/analysis/crossSession.ts` (`analyzeMultipleSessions`, or the incremental `createCrossSessionAccumulator`) and is shared by the web app and the CLI.
 
@@ -106,6 +113,6 @@ In order of severity:
 
 ## Tests
 
-`npm test` runs `src/parsers/parseTrace.test.ts` (Vitest): malformed and metadata lines, parallel tool calls sharing a `message.id`, wasted-read rules, thrash-loop detection, cache math and exact Δ attribution, synthetic messages, the demo trace and adapter routing. `src/analysis/crossSession.test.ts` covers cross-session grouping, path and command normalisation, thresholds, jump targets and project-wide redaction. CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every push and pull request.
+`npm test` runs `src/parsers/parseTrace.test.ts` (Vitest): malformed and metadata lines, parallel tool calls sharing a `message.id`, wasted-read rules, thrash-loop detection, cache math and exact Δ attribution, synthetic messages, the demo trace and adapter routing. `src/analysis/crossSession.test.ts` covers cross-session grouping, path and command normalisation, thresholds, jump targets and project-wide redaction. `bin/lib/live.test.mjs` appends to real temp files and reads a real SSE stream: only new complete lines are sent, once, with contiguous byte ranges; truncation resets; deleted and new files are reported. `src/lib/liveSync.test.ts` covers the page's side (duplicates, gaps, resync after reconnect). CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every push and pull request.
 
 `legacy/index.html` is the original single-file version (from when this was called agent-diff, before receipts and Tracey).

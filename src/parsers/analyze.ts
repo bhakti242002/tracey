@@ -218,6 +218,7 @@ export function analyze(out: AdapterOutput, agent: AgentId, skippedLines: number
 
   return {
     agent,
+    sessionId: out.sessionId,
     steps,
     calls: out.calls,
     cwd: out.cwd,

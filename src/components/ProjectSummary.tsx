@@ -1,5 +1,6 @@
-import { FileText, FolderOpen, Repeat, TerminalSquare } from 'lucide-react'
-import type { RecurringItem, RecurringKind } from '../analysis/crossSession'
+import { FileText, FolderOpen } from 'lucide-react'
+import type { ReactNode } from 'react'
+import type { RecurringItem } from '../analysis/crossSession'
 import { READ_TOKENS_THRESHOLD } from '../analysis/crossSession'
 import { usd } from '../lib/cost'
 import { compact, fmt } from '../lib/format'
@@ -12,12 +13,6 @@ interface Props {
   /** The session currently in the replay tab, if any. */
   currentSession: number | null
   onOpen: (session: number, stepIdx?: number) => void
-}
-
-const KIND: Record<RecurringKind, { label: string; Icon: typeof FileText }> = {
-  read: { label: 'Read', Icon: FileText },
-  command: { label: 'Failing command', Icon: TerminalSquare },
-  thrash: { label: 'Thrash loop', Icon: Repeat },
 }
 
 const MAX_CHIPS = 5
@@ -34,6 +29,7 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
   // Reads and thrash loops redact from the raw path (exact placeholder); commands from the normalised text.
   const labelOf = (i: RecurringItem) => (scrub ? scrub(i.kind === 'command' ? i.label : i.example) : i.label)
   const folder = project.folderName ? (scrub ? 'Project folder' : project.folderName) : 'Selected sessions'
+  const files = r.recurringFiles
 
   return (
     <main className="space-y-6">
@@ -44,10 +40,10 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
         </h1>
         <dl className="flex flex-wrap gap-x-6 gap-y-1.5 text-[13px]">
           <Stat label={r.sessions.length === 1 ? 'session' : 'sessions'} value={fmt(r.sessions.length)} />
-          <Stat label="steps" value={fmt(r.totals.steps)} />
-          <Stat label="tokens processed" value={compact(r.totals.tokensProcessed)} />
           <Stat label="est. cost" value={usd(r.totals.estCostUsd)} title="Estimated at each session’s model list price (est. API list price)" />
-          <Stat label="recurring offenders" value={fmt(r.offenders.length)} flagged={r.offenders.length > 0} />
+          <Stat label="tokens processed" value={compact(r.totals.tokensProcessed)} />
+          <Stat label={r.totals.failedRuns === 1 ? 'failed run' : 'failed runs'} value={fmt(r.totals.failedRuns)} flagged={r.totals.failedRuns > 0} />
+          <Stat label={r.totals.wastedReads === 1 ? 'wasted read' : 'wasted reads'} value={fmt(r.totals.wastedReads)} flagged={r.totals.wastedReads > 0} />
         </dl>
       </section>
 
@@ -72,58 +68,67 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
         <header className="border-b-2 border-ink px-5 py-3.5">
           <h2 id="offenders-heading" className="text-base font-bold">Top recurring context offenders</h2>
           <p className="text-[13px] text-muted">
-            Files read in 2+ sessions or costing over {compact(READ_TOKENS_THRESHOLD)} tokens, commands that keep failing, and repeated edit → fail loops. Ranked by the
-            context their results added.
+            Files read in 2+ sessions or costing over {compact(READ_TOKENS_THRESHOLD)} tokens in total, ranked by the context their reads added. Click a session to replay
+            it at that read.
           </p>
         </header>
-        {r.offenders.length ? (
+        {r.sessions.length < 2 ? (
+          <Empty title="Only one session loaded">
+            Repeats need at least two sessions. Open two or more sessions from the same project, or the whole project folder, to see which files keep coming back.
+            {files.length > 0 && ` Meanwhile, ${files.length === 1 ? '1 file' : `${files.length} files`} in this session cost over ${compact(READ_TOKENS_THRESHOLD)} tokens; see below.`}
+          </Empty>
+        ) : null}
+        {files.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[46rem] table-fixed text-left text-[13px]">
+            <table className="w-full min-w-[48rem] table-fixed text-left text-[13px]">
               <colgroup>
                 <col className="w-10" />
                 <col />
                 <col className="w-20" />
-                <col className="w-36" />
+                <col className="w-16" />
                 <col className="w-28" />
-                <col className="w-44" />
+                <col className="w-24" />
+                <col className="w-48" />
               </colgroup>
               <thead className="border-b-2 border-dashed border-line text-xs text-muted">
                 <tr>
                   <th scope="col" className="py-2 pl-5 pr-2 font-medium">#</th>
-                  <th scope="col" className="py-2 pr-3 font-medium">File or command</th>
+                  <th scope="col" className="py-2 pr-3 font-medium">File</th>
                   <th scope="col" className="py-2 pr-3 text-right font-medium">Sessions</th>
-                  <th scope="col" className="py-2 pr-3 text-right font-medium">Repeats</th>
+                  <th scope="col" className="py-2 pr-3 text-right font-medium">Reads</th>
                   <th scope="col" className="py-2 pr-3 text-right font-medium">Cumulative Δ</th>
-                  <th scope="col" className="py-2 pr-5 font-medium">Jump to session</th>
+                  <th scope="col" className="py-2 pr-3 text-right font-medium" title="Tokens spent re-reading the file with no edit since the last read">Wasted</th>
+                  <th scope="col" className="py-2 pr-5 font-medium">Read in</th>
                 </tr>
               </thead>
               <tbody>
-                {r.offenders.map((item, n) => {
-                  const { label, Icon } = KIND[item.kind]
+                {files.map((item, n) => {
                   const text = labelOf(item)
+                  // Badges in session order (S1, S2, ...), so it's clear which sessions touched the file.
+                  const hits = [...item.hits].sort((x, y) => x.session - y.session)
                   return (
-                    <tr key={`${item.kind}:${item.key}`} className="border-b border-line last:border-0 align-top">
+                    <tr key={item.key} className="border-b border-line align-top last:border-0">
                       <td className="py-2.5 pl-5 pr-2 font-mono text-xs text-muted">{n + 1}</td>
                       <td className="py-2.5 pr-3">
                         <span className="flex min-w-0 items-center gap-2">
-                          <span className="flex shrink-0 items-center gap-1 rounded-full border-2 border-ink bg-paper px-2 py-px text-[11px] font-semibold" title={label}>
-                            <Icon size={12} aria-hidden />
-                            <span className="hidden sm:inline">{label}</span>
-                          </span>
+                          <FileText size={14} aria-hidden className="shrink-0 text-muted" />
                           <span className="truncate font-mono text-[12.5px] font-medium" title={text}>{text}</span>
                         </span>
                       </td>
                       <td className="py-2.5 pr-3 text-right font-mono tabular-nums">{fmt(item.sessionCount)}</td>
-                      <td className="whitespace-nowrap py-2.5 pr-3 text-right font-mono tabular-nums">{repeats(item)}</td>
+                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums">{fmt(item.occurrences)}</td>
                       <td className="py-2.5 pr-3 text-right font-mono font-semibold tabular-nums">+{fmt(item.tokens)}</td>
+                      <td className={`py-2.5 pr-3 text-right font-mono tabular-nums ${item.wastedTokens ? 'font-semibold text-tangerine' : 'text-muted'}`}>
+                        {item.wastedTokens ? `+${fmt(item.wastedTokens)}` : '0'}
+                      </td>
                       <td className="py-2 pr-5">
                         <span className="flex flex-wrap gap-1">
-                          {item.hits.slice(0, MAX_CHIPS).map((h) => (
+                          {hits.slice(0, MAX_CHIPS).map((h) => (
                             <button
                               key={h.session}
                               type="button"
                               onClick={() => onOpen(h.session, h.stepIdx)}
-                              title={`${sessionName(h.session)}, step ${h.stepIdx}: ${h.occurrences}×, +${fmt(h.tokens)} tokens`}
+                              title={`Replay ${sessionName(h.session)} at step ${h.stepIdx} (${h.occurrences} ${h.occurrences === 1 ? 'read' : 'reads'}, +${fmt(h.tokens)} tokens)`}
                               className={`rounded-md border-2 border-ink px-1.5 py-px font-mono text-[11px] font-semibold hover:bg-tangerine/25 ${
                                 h.session === currentSession ? 'bg-tangerine/25' : 'bg-card'
                               }`}
@@ -131,7 +136,7 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
                               S{h.session + 1}
                             </button>
                           ))}
-                          {item.hits.length > MAX_CHIPS && <span className="self-center font-mono text-[11px] text-muted">+{item.hits.length - MAX_CHIPS}</span>}
+                          {hits.length > MAX_CHIPS && <span className="self-center font-mono text-[11px] text-muted">+{hits.length - MAX_CHIPS}</span>}
                         </span>
                       </td>
                     </tr>
@@ -140,12 +145,12 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
               </tbody>
             </table>
           </div>
-        ) : (
-          <p className="px-5 py-5 text-[13.5px] text-muted">
-            Nothing repeats across these sessions: no file read in two sessions or over {compact(READ_TOKENS_THRESHOLD)} tokens, no command failing again and again, and no
-            recurring edit → fail loop.
-          </p>
-        )}
+        ) : r.sessions.length >= 2 ? (
+          <Empty title="No recurring files">
+            No file was read in two or more of these sessions, and none cost over {compact(READ_TOKENS_THRESHOLD)} tokens in total. Failing commands and edit → fail loops
+            are listed below.
+          </Empty>
+        ) : null}
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -170,7 +175,7 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
       <section className="card overflow-hidden" aria-labelledby="sessions-heading">
         <h2 id="sessions-heading" className="border-b-2 border-ink px-5 py-3.5 text-base font-bold">Sessions</h2>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[44rem] table-fixed text-left text-[13px]">
+          <table className="w-full min-w-[54rem] table-fixed text-left text-[13px]">
             <colgroup>
               <col className="w-14" />
               <col />
@@ -179,6 +184,7 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
               <col className="w-28" />
               <col className="w-24" />
               <col className="w-20" />
+              <col className="w-40" />
             </colgroup>
             <thead className="border-b-2 border-dashed border-line text-xs text-muted">
               <tr>
@@ -188,7 +194,8 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
                 <th scope="col" className="py-2 pr-3 text-right font-medium">Steps</th>
                 <th scope="col" className="py-2 pr-3 text-right font-medium">Peak context</th>
                 <th scope="col" className="py-2 pr-3 text-right font-medium">Est. cost</th>
-                <th scope="col" className="py-2 pr-5 text-right font-medium">Flags</th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">Flags</th>
+                <th scope="col" className="py-2 pr-5 font-medium">Verdict</th>
               </tr>
             </thead>
             <tbody>
@@ -204,7 +211,15 @@ export function ProjectSummary({ project, scrub, currentSession, onOpen }: Props
                   <td className="py-2 pr-3 text-right font-mono tabular-nums">{fmt(s.steps)}</td>
                   <td className="py-2 pr-3 text-right font-mono tabular-nums">{fmt(s.peakTokens)}</td>
                   <td className="py-2 pr-3 text-right font-mono tabular-nums">{usd(s.estCostUsd)}</td>
-                  <td className={`py-2 pr-5 text-right font-mono tabular-nums ${s.flags ? 'font-semibold text-tangerine' : ''}`}>{fmt(s.flags)}</td>
+                  <td
+                    className={`py-2 pr-3 text-right font-mono tabular-nums ${s.flags ? 'font-semibold text-tangerine' : ''}`}
+                    title={s.flagged.length ? s.flagged.map((x) => `Step ${x.stepIdx}: ${scrub ? scrub(x.message) : x.message}`).join('\n') : undefined}
+                  >
+                    {fmt(s.flags)}
+                  </td>
+                  <td className="truncate py-2 pr-5 text-xs font-semibold" title={s.archetype.note}>
+                    {s.archetype.title}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -264,6 +279,15 @@ function MiniList({
         <p className="mt-2 text-[13px] text-muted">{empty}</p>
       )}
     </section>
+  )
+}
+
+function Empty({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="px-5 py-5">
+      <p className="text-[14px] font-semibold">{title}</p>
+      <p className="mt-1 max-w-[72ch] text-[13.5px] leading-relaxed text-muted">{children}</p>
+    </div>
   )
 }
 

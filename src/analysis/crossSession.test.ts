@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { makeScrubber, redactionHints } from '../lib/anonymize'
 import { session, type Op } from '../test/fixtures'
+import bigRead from './__fixtures__/big-read.jsonl?raw'
+import notASession from './__fixtures__/not-a-session.jsonl?raw'
+import shopMon from './__fixtures__/shop-mon.jsonl?raw'
+import shopTue from './__fixtures__/shop-tue.jsonl?raw'
+import shopWed from './__fixtures__/shop-wed.jsonl?raw'
+import unrelatedBlog from './__fixtures__/unrelated-blog.jsonl?raw'
+import unrelatedCli from './__fixtures__/unrelated-cli.jsonl?raw'
+import { parseTraceText } from '../parsers'
 import {
+  analyzeCrossSession,
   analyzeMultipleSessions,
   createCrossSessionAccumulator,
   normalizeCommand,
@@ -180,5 +189,142 @@ describe('project-wide redaction', () => {
   it('hides usernames and the project folder name', () => {
     const out = scrub('cd /home/alice/acme-billing && npm test')
     expect(out).not.toMatch(/alice|acme-billing/)
+  })
+})
+
+// ---- analyzeCrossSession on .jsonl fixtures (src/analysis/__fixtures__) -----------------------
+// Each fixture is a synthetic Claude Code log whose context grows by an exact amount after each
+// tool result, so every expected token count below is exact.
+
+const fixture = (name: string, text: string) => ({ id: undefined as string | undefined, name, text })
+
+describe('analyzeCrossSession: unrelated sessions', () => {
+  const r = analyzeCrossSession([fixture('unrelated-blog.jsonl', unrelatedBlog), fixture('unrelated-cli.jsonl', unrelatedCli)])
+
+  it('finds no recurring offenders when nothing overlaps', () => {
+    expect(r.skipped).toEqual([])
+    expect(r.sessions).toHaveLength(2)
+    expect(r.recurringFiles).toEqual([])
+    expect(r.offenders).toEqual([])
+  })
+
+  it('still lists every file that was read, each in one session', () => {
+    expect(r.reads.map((i) => [i.key, i.sessionCount, i.tokens])).toEqual([
+      ['src/main.rs', 1, 2500],
+      ['posts/hello.md', 1, 900],
+    ])
+  })
+})
+
+describe('analyzeCrossSession: overlapping sessions', () => {
+  // Passed out of order on purpose: the report orders sessions by their own timestamps.
+  const r = analyzeCrossSession([
+    fixture('shop-wed.jsonl', shopWed),
+    fixture('shop-mon.jsonl', shopMon),
+    fixture('shop-tue.jsonl', shopTue),
+  ])
+
+  it('orders sessions oldest first by timestamp, not input order', () => {
+    expect(r.sessions.map((s) => [s.index, s.id, s.name, s.input])).toEqual([
+      [0, 'shop-0001', 'shop-mon.jsonl', 1],
+      [1, 'shop-0002', 'shop-tue.jsonl', 2],
+      [2, 'shop-0003', 'shop-wed.jsonl', 0],
+    ])
+  })
+
+  it('ranks recurring files by total tokens', () => {
+    expect(r.recurringFiles.map((i) => i.key)).toEqual(['package-lock.json', 'src/cart.ts'])
+  })
+
+  it('totals reads, sessions, tokens and the sessions that touched each file', () => {
+    const [lock, cart] = r.recurringFiles
+    expect(lock).toMatchObject({ sessionCount: 2, occurrences: 2, tokens: 31_000, wastedTokens: 0, sessionIds: ['shop-0002', 'shop-0003'] })
+    expect(cart).toMatchObject({ sessionCount: 3, occurrences: 4, tokens: 4500, sessionIds: ['shop-0001', 'shop-0002', 'shop-0003'] })
+  })
+
+  it('counts the tokens of duplicate reads as wasted', () => {
+    // shop-tue reads src/cart.ts twice with no edit between: the second read (1,200 tokens) is wasted.
+    expect(r.recurringFiles[1].wastedTokens).toBe(1200)
+  })
+
+  it('leaves a file read in one session under the threshold out of the recurring list', () => {
+    const readme = r.reads.find((i) => i.key === 'README.md')!
+    expect(readme).toMatchObject({ sessionCount: 1, flagged: false })
+    expect(r.recurringFiles).not.toContain(readme)
+  })
+
+  it('adds up totals across sessions', () => {
+    const parsed = [shopMon, shopTue, shopWed].map((t) => {
+      const p = parseTraceText(t)
+      if (!p.ok) throw new Error(p.reason)
+      return p.session.summary
+    })
+    expect(r.totals).toMatchObject({
+      sessionCount: 3,
+      steps: parsed.reduce((n, s) => n + s.steps, 0),
+      apiCalls: parsed.reduce((n, s) => n + s.apiCalls, 0),
+      tokensProcessed: parsed.reduce((n, s) => n + s.totalInput + s.totalCacheRead + s.totalCacheWrite, 0),
+      failedRuns: 2,
+      wastedReads: 1,
+      thrashLoops: 0,
+    })
+    expect(r.totals.estCostUsd).toBeGreaterThan(0)
+    expect(r.totals.estCostUsd).toBeCloseTo(r.sessions.reduce((n, s) => n + s.estCostUsd, 0), 10)
+  })
+
+  it('keeps each session’s flags and archetype label', () => {
+    const [mon, tue, wed] = r.sessions
+    expect(mon).toMatchObject({ flags: 0, failedRuns: 0, wastedReads: 0, archetype: { title: 'CLEAN SURGEON' } })
+    expect(tue.flagCounts).toMatchObject({ FAILED_RUN: 1, WASTED_READ: 1, THRASH_LOOP: 0 })
+    expect(tue.flagged.map((f) => f.type).sort()).toEqual(['CONTEXT_BLOAT', 'FAILED_RUN', 'WASTED_READ'])
+    expect(wed.flagged.some((f) => f.type === 'FAILED_RUN')).toBe(true)
+    for (const s of r.sessions) expect(s.archetype.title).toMatch(/^[A-Z ]+$/)
+  })
+
+  it('groups the failing test command across sessions despite cd and tail', () => {
+    expect(r.failingCommands.map((i) => [i.key, i.occurrences, i.sessionCount, i.sessionIds])).toEqual([['npm test', 2, 2, ['shop-0002', 'shop-0003']]])
+  })
+})
+
+describe('analyzeCrossSession: one big read', () => {
+  it('flags a file over 30,000 tokens even when only one session read it', () => {
+    const r = analyzeCrossSession([fixture('big-read.jsonl', bigRead), fixture('unrelated-blog.jsonl', unrelatedBlog)])
+    expect(r.recurringFiles).toHaveLength(1)
+    expect(r.recurringFiles[0]).toMatchObject({ key: 'exports/orders.csv', sessionCount: 1, occurrences: 1, tokens: 34_000, flagged: true, sessionIds: ['data-0001'] })
+  })
+})
+
+describe('analyzeCrossSession: bad and empty input', () => {
+  it('returns an empty report for no input', () => {
+    for (const input of [[], null, undefined]) {
+      const r = analyzeCrossSession(input)
+      expect(r.sessions).toEqual([])
+      expect(r.recurringFiles).toEqual([])
+      expect(r.skipped).toEqual([])
+      expect(r.totals).toMatchObject({ sessionCount: 0, steps: 0, estCostUsd: 0, failedRuns: 0, wastedReads: 0 })
+    }
+  })
+
+  it('skips a .jsonl that isn’t a session, with the parser’s reason, and keeps the rest', () => {
+    const r = analyzeCrossSession([fixture('not-a-session.jsonl', notASession), fixture('shop-mon.jsonl', shopMon), fixture('shop-tue.jsonl', shopTue)])
+    expect(r.skipped).toEqual([{ input: 0, id: 'not-a-session.jsonl', reason: expect.stringMatching(/no Claude Code messages/) }])
+    expect(r.sessions.map((s) => s.name)).toEqual(['shop-mon.jsonl', 'shop-tue.jsonl'])
+  })
+
+  it('skips garbage without throwing', () => {
+    const junk = [null, 42, 'text', { session: { not: 'a session' } }, { session: { ok: false, reason: 'That’s empty.' } }, { id: 'bad', text: '\u0000\u0001' }]
+    const r = analyzeCrossSession([...junk, fixture('shop-mon.jsonl', shopMon)] as never)
+    expect(r.sessions).toHaveLength(1)
+    expect(r.skipped.map((s) => s.input)).toEqual([0, 1, 2, 3, 4, 5])
+    expect(r.skipped[4].reason).toBe('That’s empty.')
+    expect(r.skipped[5]).toMatchObject({ id: 'bad', reason: expect.stringMatching(/binary/) })
+  })
+
+  it('accepts parsed sessions and parse results as well as raw text', () => {
+    const p = parseTraceText(shopWed)
+    if (!p.ok) throw new Error(p.reason)
+    const r = analyzeCrossSession([p.session, { name: 'tue', session: parseTraceText(shopTue) }, { id: 'custom-id', text: shopMon }])
+    expect(r.skipped).toEqual([])
+    expect(r.sessions.map((s) => s.id)).toEqual(['custom-id', 'shop-0002', 'shop-0003'])
   })
 })

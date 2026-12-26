@@ -111,6 +111,8 @@ export interface SessionSummary {
 
 export interface TraceSession {
   agent: AgentId
+  /** The agent's own session id, when the log records it (Claude Code: sessionId). */
+  sessionId: string | null
   steps: TraceStep[]
   calls: Map<string, CallUsage>
   /** The session's working directory, when the log records it. */
@@ -140,6 +142,7 @@ export interface AdapterOutput {
   /** Context size per call id, in the order the calls happened. */
   callTokens: Map<string, Tokens>
   cwd: string | null
+  sessionId: string | null
   model: string | null
   firstTs: number | null
   lastTs: number | null

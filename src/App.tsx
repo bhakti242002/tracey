@@ -12,10 +12,12 @@ import { Finale } from './components/receipt/Finale'
 import { AgentRoom } from './components/room/AgentRoom'
 import { StepCard } from './components/StepCard'
 import { Transport } from './components/Transport'
+import { useLiveTail } from './hooks/useLiveTail'
 import { usePlayback } from './hooks/usePlayback'
 import { anonymizeTrace, makeScrubber } from './lib/anonymize'
 import { filesFromDrop, filesFromFolderInput, type Picked } from './lib/collectFiles'
-import { buildProject, type Project } from './lib/project'
+import { buildProject, isHiddenOrSystemFile, projectFromTexts, type ParseCache, type Project } from './lib/project'
+import type { LiveStatus } from './lib/liveSync'
 import { contextAt } from './lib/context'
 import { DEMO_FILENAME, demoTraceJsonl } from './lib/demoTrace'
 import { duration, fmt, pct } from './lib/format'
@@ -62,6 +64,17 @@ export default function App() {
   const [project, setProject] = useState<Project | null>(null)
   const [tab, setTab] = useState<Tab>('replay')
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null)
+  /** Following a session or folder that `tracey --open` watches, over Server-Sent Events. */
+  const [cliLive, setCliLive] = useState(false)
+  const live = useLiveTail(cliLive)
+  const liveCache = useRef<ParseCache>(new Map())
+  /** Whether the live session has been put on screen yet (later updates keep the user's place). */
+  const liveShown = useRef(false)
+  const stopLive = useCallback(() => {
+    setCliLive(false)
+    liveShown.current = false
+    liveCache.current.clear()
+  }, [])
   const projectRef = useRef<Project | null>(null)
   projectRef.current = project
   const fileRef = useRef<HTMLInputElement>(null)
@@ -102,11 +115,18 @@ export default function App() {
     setFinale('off')
   }, [])
 
-  const { index, setIndex, setIndexForNewLength, playing, setPlaying, toggle, speed, setSpeed } = usePlayback(steps.length, startFinale)
+  const { index, setIndex, setIndexForNewLength, playing, setPlaying, toggle, speed, setSpeed } = usePlayback(steps.length, cliLive ? undefined : startFinale)
   useEffect(() => {
     if (playing || index > 0) setPlayHint(false)
   }, [playing, index])
   const step = steps[index]
+  // Read by live updates: follow new steps only when the user is watching the last one.
+  const followTail = useRef(false)
+  followTail.current = !playing && finale === 'off' && index >= steps.length - 1
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
+  const toolOnlyRef = useRef(toolOnly)
+  toolOnlyRef.current = toolOnly
 
   // Sound effects for the step on screen.
   // Keyed on position, so re-renders (blur toggled, sound switched on) don't replay a sound.
@@ -139,12 +159,9 @@ export default function App() {
     prevIndex.current = index
   }, [index])
 
-  /** Validate and load a trace. On failure, nothing changes on screen and the reason is returned. */
-  const load = useCallback(
-    (text: string, filename: string, view: View | null, projectIndex?: number): string | null => {
-      const check = parseTraceText(text)
-      if (!check.ok) return check.reason
-      const trace = check.session
+  /** Put an already-parsed trace on screen. */
+  const show = useCallback(
+    (trace: TraceSession, text: string, filename: string, view: View | null, projectIndex?: number) => {
       setError(null)
       setPlaying(false)
       closeFinale()
@@ -153,9 +170,19 @@ export default function App() {
       setLoaded({ trace, text, filename, loadedAt: Date.now(), projectIndex })
       setPlayHint(true)
       if (view) enterView(view)
-      return null
     },
     [setIndexForNewLength, setPlaying, closeFinale],
+  )
+
+  /** Validate and load a trace. On failure, nothing changes on screen and the reason is returned. */
+  const load = useCallback(
+    (text: string, filename: string, view: View | null, projectIndex?: number): string | null => {
+      const check = parseTraceText(text)
+      if (!check.ok) return check.reason
+      show(check.session, text, filename, view, projectIndex)
+      return null
+    },
+    [show],
   )
 
   const openFile = useCallback(
@@ -168,24 +195,28 @@ export default function App() {
         const err = load(text, file.name, '#session')
         if (err) return fail(err)
         lastFile.current = { text, name: file.name }
+        stopLive()
         setProject(null)
         setTab('replay')
       } catch {
         fail('The browser couldn’t read that file. Check that it isn’t open in another program, then try again.')
       }
     },
-    [load],
+    [load, stopLive],
   )
 
   const loadDemo = useCallback(() => {
     load(demoTraceJsonl(), DEMO_FILENAME, '#demo')
+    stopLive()
     setProject(null)
     setTab('replay')
-  }, [load])
+  }, [load, stopLive])
 
   /** One file replays; several (or a folder) build a project summary across sessions. */
   const openPicked = useCallback(
-    async ({ files, fromFolder, folderName }: Picked) => {
+    async ({ files: picked, fromFolder, folderName }: Picked) => {
+      // OS clutter (.DS_Store, Thumbs.db, dotfiles) is never a session: ignore it silently.
+      const files = picked.filter((f) => !isHiddenOrSystemFile(f.name))
       if (!files.length) {
         if (fromFolder) setError({ title: 'No sessions in that folder', reason: 'It has no .jsonl files. Claude Code keeps sessions in ~/.claude/projects/<project>/.' })
         return
@@ -201,8 +232,14 @@ export default function App() {
       } finally {
         setBusy(null)
       }
-      const skippedNote = p.skipped.length ? `${p.skipped.length} of ${files.length} files weren’t sessions. First problem: ${p.skipped[0].name}: ${p.skipped[0].reason}` : ''
-      if (!p.sessions.length) return setError({ title: 'None of those files are Claude Code sessions', reason: skippedNote })
+      if (!p.sessions.length) {
+        const first = p.skipped[0]
+        return setError({
+          title: 'None of those files are Claude Code sessions',
+          reason: first ? `${p.skipped.length} ${p.skipped.length === 1 ? 'file wasn’t a session' : 'files weren’t sessions'}. First problem: ${first.name}: ${first.reason}` : 'No readable files.',
+        })
+      }
+      // The newest session goes in the replay tab; the summary opens first.
       const newest = p.sessions.length - 1
       let text: string
       try {
@@ -210,22 +247,14 @@ export default function App() {
       } catch {
         return setError({ title: `Couldn’t read ${p.sessions[newest].name}`, reason: 'The browser lost access to the file. Try opening it again.' })
       }
-      if (p.sessions.length === 1) {
-        // Only one real session among them: just replay it.
-        load(text, p.sessions[0].name, '#session')
-        lastFile.current = { text, name: p.sessions[0].name }
-        setProject(null)
-        setTab('replay')
-        if (skippedNote) setError({ title: 'Opened the only session among those files', reason: skippedNote })
-        return
-      }
+      stopLive()
       setProject(p)
       setTab('project')
-      load(text, p.sessions[newest].name, null, newest)
+      show(p.sessions[newest].trace, text, p.sessions[newest].name, null, newest)
       enterView('#project')
       window.scrollTo(0, 0)
     },
-    [openFile, load, setPlaying, closeFinale],
+    [openFile, show, setPlaying, closeFinale, stopLive],
   )
 
   /** From the project summary: replay one session, optionally at a step. */
@@ -239,8 +268,7 @@ export default function App() {
       } catch {
         return setError({ title: `Couldn’t read ${blur ? `Session ${i + 1}` : ps.name}`, reason: 'The browser lost access to the file. Open the folder again.' })
       }
-      const err = load(text, ps.name, null, i)
-      if (err) return setError({ title: `Couldn’t load ${blur ? `Session ${i + 1}` : ps.name}`, reason: err })
+      show(ps.trace, text, ps.name, null, i)
       if (stepIdx) setIndexForNewLength(stepIdx - 1)
     } else if (stepIdx) {
       jumpToStep(stepIdx)
@@ -258,6 +286,7 @@ export default function App() {
     const err = load(text, name, loaded?.filename === DEMO_FILENAME && name === DEMO_FILENAME ? '#demo' : '#session')
     if (!err) {
       lastFile.current = { text, name }
+      stopLive()
       setProject(null)
       setTab('replay')
     }
@@ -272,41 +301,85 @@ export default function App() {
     if (history.state?.view) history.back() // the popstate handler resets the view
     else {
       history.replaceState(null, '', location.pathname + location.search)
+      stopLive()
       setLoaded(null)
       setProject(null)
       closeFinale()
     }
   }
 
-  // `tracey --open` serves the chosen session at /__tracey/session and opens #cli.
-  const loadFromCli = useCallback(async () => {
-    const fail = (reason: string) => {
-      history.replaceState(null, '', location.pathname + location.search)
-      setError({ title: 'Couldn’t load the session from the tracey CLI', reason })
+  /** Swap in a newer parse of the session on screen, keeping the user's place (or following the tail). */
+  const refreshLive = useCallback(
+    (trace: TraceSession, text: string, filename: string, projectIndex?: number) => {
+      const follow = followTail.current
+      setLoaded((prev) => (prev ? { ...prev, trace, text, filename, projectIndex } : prev))
+      if (follow) {
+        const n = toolOnlyRef.current ? trace.steps.filter((st) => isToolStep(st) || st.oops).length : trace.steps.length
+        setIndexForNewLength(n - 1)
+      }
+    },
+    [setIndexForNewLength],
+  )
+
+  // `tracey --open` watches a session file (or a folder) and streams new lines: re-parse on each batch.
+  useEffect(() => {
+    if (!cliLive || !live.data) return
+    const { mode, root, files } = live.data
+    if (mode === 'session') {
+      const [name, text] = [...files][0] ?? [root, '']
+      const r = parseTraceText(text)
+      if (!r.ok) {
+        if (!liveShown.current) setError({ title: `Waiting for ${name}`, reason: `${r.reason} Tracey will show it as soon as the agent writes to it.` })
+        return
+      }
+      setError(null)
+      if (!liveShown.current) {
+        liveShown.current = true
+        show(r.session, text, name, null)
+        setProject(null)
+        setTab('replay')
+      } else refreshLive(r.session, text, name)
+      return
     }
-    try {
-      const res = await fetch('/__tracey/session', { cache: 'no-store' })
-      if (!res.ok) return fail(`The local server answered ${res.status}. Run \`tracey --open\` again.`)
-      const name = decodeURIComponent(res.headers.get('x-tracey-filename') ?? 'session.jsonl')
-      const text = await res.text()
-      const err = load(text, name, null)
-      if (err) return fail(err)
-      lastFile.current = { text, name }
-      setProject(null)
-      setTab('replay')
-      history.replaceState({ view: '#session' }, '', '#session')
-    } catch {
-      fail('This page wasn’t opened by \`tracey --open\`, or that server has stopped.')
+    const p = projectFromTexts([...files].map(([name, text]) => ({ name, text })), root, liveCache.current)
+    if (!p.sessions.length) {
+      if (!liveShown.current) setError({ title: `Waiting for sessions in ${root}`, reason: 'No Claude Code sessions in that folder yet. Tracey will show them as soon as one is written.' })
+      return
     }
-  }, [load])
+    setError(null)
+    setProject(p)
+    const cur = loadedRef.current
+    const i = liveShown.current && cur?.projectIndex !== undefined ? p.sessions.findIndex((ps) => ps.name === cur.filename) : -1
+    if (i === -1) {
+      // First update, or the session on screen is gone: open the newest.
+      const newest = p.sessions.length - 1
+      if (!liveShown.current) setTab('project')
+      liveShown.current = true
+      show(p.sessions[newest].trace, files.get(p.sessions[newest].name) ?? '', p.sessions[newest].name, null, newest)
+    } else if (p.sessions[i].trace !== cur!.trace || i !== cur!.projectIndex) {
+      refreshLive(p.sessions[i].trace, files.get(p.sessions[i].name) ?? '', p.sessions[i].name, i)
+    }
+  }, [cliLive, live.data, show, refreshLive])
+
+  // Opened without the tracey server (vite dev, a static host): say so and leave live mode.
+  useEffect(() => {
+    if (!cliLive || !live.error) return
+    history.replaceState(null, '', location.pathname + location.search)
+    setError({ title: 'Couldn’t connect to the tracey CLI', reason: live.error })
+    stopLive()
+  }, [cliLive, live.error, stopLive])
 
   // Back / Forward, plus deep links to #demo and #cli.
   useEffect(() => {
     const sync = () => {
       setPlaying(false)
       closeFinale()
-      if (location.hash === '#cli') void loadFromCli()
-      else if (location.hash === '#demo') load(demoTraceJsonl(), DEMO_FILENAME, null)
+      if (location.hash === '#cli') {
+        if (!liveShown.current) setCliLive(true)
+        return
+      }
+      stopLive()
+      if (location.hash === '#demo') load(demoTraceJsonl(), DEMO_FILENAME, null)
       else if (location.hash === '#project' && projectRef.current) setTab('project')
       else if (location.hash === '#session' && lastFile.current) {
         load(lastFile.current.text, lastFile.current.name, null)
@@ -320,7 +393,7 @@ export default function App() {
     if (location.hash) sync()
     window.addEventListener('popstate', sync)
     return () => window.removeEventListener('popstate', sync)
-  }, [load, loadFromCli, setPlaying, closeFinale])
+  }, [load, setPlaying, closeFinale, stopLive])
 
   const jumpToStep = useCallback(
     (stepIdx: number) => {
@@ -438,11 +511,12 @@ export default function App() {
               : 'max-w-6xl pb-16'
         }`}
       >
-        <header className={`flex shrink-0 items-center justify-between gap-4 ${loaded ? 'py-4 lg:py-3' : 'py-5'}`}>
+        <header className={`flex shrink-0 items-center gap-3 sm:gap-4 ${loaded ? 'py-4 lg:py-3' : 'py-5'}`}>
           <button type="button" onClick={goHome} className="text-[28px] font-bold leading-none tracking-[-0.045em]" aria-label="Tracey, home">
             Tracey
           </button>
-          <nav className="flex items-center gap-1.5 sm:gap-2.5">
+          {cliLive && <LivePill status={live.status} />}
+          <nav className="ml-auto flex items-center gap-1.5 sm:gap-2.5">
             {(loaded || project) && (
               <button
                 type="button"
@@ -656,5 +730,26 @@ function Stat({ label, value, flagged }: { label: string; value: string; flagged
       <dt className="order-2 text-muted">{label}</dt>
       <dd className={`font-mono text-[15px] font-semibold tabular-nums ${flagged ? 'rounded bg-tangerine px-1' : ''}`}>{value}</dd>
     </div>
+  )
+}
+
+const LIVE_LABEL: Record<LiveStatus, { text: string; dot: string; title: string }> = {
+  connecting: { text: 'Connecting…', dot: 'bg-muted/60', title: 'Connecting to the tracey CLI' },
+  live: { text: 'Live', dot: 'bg-emerald', title: 'Following the session: new steps appear as the agent writes them' },
+  reconnecting: { text: 'Reconnecting…', dot: 'bg-tangerine', title: 'Lost the tracey CLI; trying again. Nothing is missed: it catches up when it reconnects' },
+  offline: { text: 'Offline', dot: 'bg-muted/60', title: 'Not connected to the tracey CLI. Run tracey --open again to follow the session' },
+}
+
+/** Connection state of live tailing, next to the wordmark. */
+function LivePill({ status }: { status: LiveStatus }) {
+  const l = LIVE_LABEL[status]
+  return (
+    <span role="status" title={l.title} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-2 py-0.5 text-[12px] font-medium text-muted">
+      <span className="relative flex size-2">
+        {status === 'live' && <span className="absolute inset-0 animate-ping rounded-full bg-emerald opacity-60 motion-reduce:hidden" />}
+        <span className={`relative size-2 rounded-full ${l.dot}`} />
+      </span>
+      {l.text}
+    </span>
   )
 }

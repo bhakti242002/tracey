@@ -51,11 +51,13 @@ export function extract(entries: Json[]): AdapterOutput {
   const callTokens = new Map<string, Tokens>()
   let model: string | null = null
   let cwd: string | null = null
+  let sessionId: string | null = null
   let firstTs: number | null = null
   let lastTs: number | null = null
 
   for (let entry of entries) {
     if (!cwd && typeof entry.cwd === 'string') cwd = entry.cwd
+    if (!sessionId && typeof entry.sessionId === 'string' && entry.sessionId) sessionId = entry.sessionId
     if (entry.timestamp) {
       const t = Date.parse(entry.timestamp)
       if (!Number.isNaN(t)) {
@@ -120,7 +122,7 @@ export function extract(entries: Json[]): AdapterOutput {
     }
   }
 
-  return { steps, calls, callTokens, cwd, model, firstTs, lastTs }
+  return { steps, calls, callTokens, cwd, sessionId, model, firstTs, lastTs }
 }
 
 function parse(text: string): ParseResult {

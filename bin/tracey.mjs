@@ -3,15 +3,17 @@
 //
 //   tracey                 newest session under ~/.claude/projects
 //   tracey path/to.jsonl   a specific session
-//   tracey --open          also serve the built app on 127.0.0.1 and open the browser
+//   tracey --open          also serve the built app on 127.0.0.1, open the browser and follow
+//                          the session live as it grows (also works for a project folder)
 //   tracey --json          machine-readable summary
 //
 // Everything stays on this machine: the server binds to 127.0.0.1 and serves only dist/ and the
-// one session file you chose.
+// session file (or folder of .jsonl files) you chose.
 
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createLiveHub } from './lib/live.mjs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -29,7 +31,8 @@ commands that keep failing and recurring edit → fail loops, ranked by the toke
 
 Options:
   --project     Summarise the folder of the newest session (its whole project)
-  --open        Serve the Tracey web app on 127.0.0.1 and open this session in your browser
+  --open        Serve the Tracey web app on 127.0.0.1, open the session (or folder) in your
+                browser and update it live as the agent keeps writing
   --port <n>    Port for --open (default 4178)
   --no-browser  With --open, print the URL instead of opening a browser
   --json        Print the summary as JSON
@@ -266,17 +269,16 @@ const MIME = {
   '.json': 'application/json',
 }
 
-function serve(distDir, sessionText, sessionName, port) {
+function serve(distDir, hub, port) {
   const root = resolve(distDir)
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    if (url.pathname === '/__tracey/session') {
-      res.writeHead(200, {
-        'content-type': 'application/x-ndjson; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-tracey-filename': encodeURIComponent(sessionName),
-      })
-      return res.end(sessionText)
+    try {
+      if (await hub.handle(req, res, url)) return
+    } catch (e) {
+      if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' })
+      res.end(String(e?.message ?? e))
+      return
     }
     let rel
     try {
@@ -299,6 +301,33 @@ function serve(distDir, sessionText, sessionName, port) {
     server.once('error', err)
     server.listen(port, '127.0.0.1', () => ok(server))
   })
+}
+
+/** Serve the app with live tailing of target (a session file or a folder) until Ctrl+C. */
+async function openLive(target, opts) {
+  const dist = join(ROOT, 'dist')
+  if (!existsSync(join(dist, 'index.html'))) fail('the web app isn’t built yet. Run `npm run build` first.')
+  const hub = await createLiveHub({ target })
+  let server
+  try {
+    server = await serve(dist, hub, opts.port)
+  } catch (e) {
+    hub.close()
+    fail(e?.code === 'EADDRINUSE' ? `port ${opts.port} is in use. Try --port ${opts.port + 1}.` : String(e?.message ?? e))
+  }
+  const shutdown = () => {
+    hub.close()
+    server.closeAllConnections?.()
+    server.close(() => process.exit(0))
+    setTimeout(() => process.exit(0), 500).unref()
+  }
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
+  const url = `http://127.0.0.1:${opts.port}/#cli`
+  const out = opts.json ? process.stderr : process.stdout
+  out.write(`  Serving Tracey at ${bold(url)} ${dim('(local only, Ctrl+C to stop)')}\n`)
+  out.write(`  ${green('●')} Watching ${hub.mode === 'project' ? 'this folder' : basename(target)} for changes: the page updates live.\n`)
+  if (opts.browser) openBrowser(url)
 }
 
 function openBrowser(url) {
@@ -326,7 +355,7 @@ async function main() {
   for (const p of args) if (!existsSync(p)) fail(`can’t find ${p}`)
   const isDir = (p) => statSync(p).isDirectory()
   if (opts.project || args.length > 1 || args.some(isDir)) {
-    if (opts.open) fail('--open replays one session. To explore a project in the browser, open the web app and drop the folder on it.')
+    if (opts.open && args.length > 1) fail('--open follows one session or one folder. Pass the folder that holds these files instead.')
     let roots = args
     if (!roots.length) {
       const newest = newestJsonl(projectsDir())
@@ -339,10 +368,11 @@ async function main() {
     if (!result.files.length) fail(`none of those ${paths.length} files are Claude Code sessions. First problem: ${result.skipped[0]?.reason}`)
     if (opts.json) {
       process.stdout.write(JSON.stringify({ roots, ...result, note: 'Costs are est. API list price' }, null, 2) + '\n')
-      return
+    } else {
+      const title = roots.length === 1 && isDir(roots[0]) ? `project ${basename(roots[0])}\n  ${dim(roots[0])}` : `${result.files.length} sessions`
+      printProject(core, result, title)
     }
-    const title = roots.length === 1 && isDir(roots[0]) ? `project ${basename(roots[0])}\n  ${dim(roots[0])}` : `${result.files.length} sessions`
-    printProject(core, result, title)
+    if (opts.open) await openLive(roots[0], opts)
     return
   }
 
@@ -363,17 +393,7 @@ async function main() {
   if (opts.json) process.stdout.write(JSON.stringify(jsonSummary(core, result.session, file), null, 2) + '\n')
   else printSummary(core, result.session, file)
 
-  if (!opts.open) return
-  const dist = join(ROOT, 'dist')
-  if (!existsSync(join(dist, 'index.html'))) fail('the web app isn’t built yet. Run `npm run build` first.')
-  try {
-    await serve(dist, text, basename(file), opts.port)
-  } catch (e) {
-    fail(e?.code === 'EADDRINUSE' ? `port ${opts.port} is in use. Try --port ${opts.port + 1}.` : String(e?.message ?? e))
-  }
-  const url = `http://127.0.0.1:${opts.port}/#cli`
-  process.stdout.write(`  Serving Tracey at ${bold(url)} ${dim('(local only, Ctrl+C to stop)')}\n`)
-  if (opts.browser) openBrowser(url)
+  if (opts.open) await openLive(file, opts)
 }
 
 main().catch((e) => fail(e?.stack ?? String(e)))
