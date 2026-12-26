@@ -33,6 +33,20 @@
   box-shadow: var(--shadow-hard);
 }
 
+/* Secondary actions: lighter than .btn, still clearly clickable. */
+@utility link-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--color-line);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color 120ms;
+  &:hover { text-decoration-color: var(--color-tangerine); }
+}
+
 @utility btn {
   display: inline-flex;
   align-items: center;

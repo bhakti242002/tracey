@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { Check, ClipboardCopy, FileText, Play, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { copyText } from '../lib/clipboard'
 
 interface Props {
   open: boolean
@@ -15,25 +16,6 @@ interface Props {
 
 /** Bigger sessions aren't put in the textarea automatically; it gets slow. The button still can. */
 const PREFILL_MAX_CHARS = 2_000_000
-
-/** Copy text, falling back to a hidden textarea where the async clipboard API is unavailable. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const el = document.createElement('textarea')
-    el.value = text
-    el.setAttribute('readonly', '')
-    el.style.position = 'fixed'
-    el.style.opacity = '0'
-    document.body.appendChild(el)
-    el.select()
-    const ok = document.execCommand('copy')
-    el.remove()
-    return ok
-  }
-}
 
 const PLACEHOLDER = `{"type":"user","message":{"role":"user","content":"Fix the failing test"}}
 {"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm test"}}],"usage":{"input_tokens":3,"cache_read_input_tokens":18000,"output_tokens":40}}}
