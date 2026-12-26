@@ -1,37 +1,60 @@
 {
-  "name": "tracey",
-  "private": true,
+  "name": "tracey-ai",
   "version": "0.5.0",
+  "description": "Replay Claude Code sessions: see what filled the context window, what failed and what it cost. Runs locally.",
+  "keywords": [
+    "claude-code",
+    "claude",
+    "agent",
+    "jsonl",
+    "trace",
+    "context-window",
+    "cli"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bhakti242002/tracey.git"
+  },
+  "homepage": "https://tracey-dun.vercel.app/",
+  "bugs": {
+    "url": "https://github.com/bhakti242002/tracey/issues"
+  },
   "type": "module",
+  "bin": {
+    "tracey": "./bin/tracey.mjs"
+  },
+  "files": [
+    "bin/tracey.mjs",
+    "bin/lib/live.mjs",
+    "dist",
+    "dist-cli"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && vite build -c vite.cli.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc -b",
-    "test": "vitest run"
-  },
-  "dependencies": {
-    "@fontsource-variable/space-grotesk": "^5.3.1",
-    "@fontsource/ibm-plex-mono": "^5.3.2",
-    "framer-motion": "^15.0.3",
-    "lucide-react": "^1.96.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "test": "vitest run",
+    "prepublishOnly": "npm test && npm run build"
   },
   "devDependencies": {
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "framer-motion": "^15.0.3",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"
-  },
-  "bin": {
-    "tracey": "./bin/tracey.mjs"
-  },
-  "engines": {
-    "node": ">=20"
   }
 }

@@ -13,18 +13,43 @@ npm run build    # typecheck, static site in dist/, CLI core in dist-cli/
 ## Command line
 
 ```sh
-npm run build
-node bin/tracey.mjs                    # newest session under ~/.claude/projects
-node bin/tracey.mjs path/to/session.jsonl
-node bin/tracey.mjs --open             # also open it in the web app on 127.0.0.1, live
-node bin/tracey.mjs <project>/ --open  # follow a whole project folder live
-node bin/tracey.mjs --json             # machine-readable summary
-node bin/tracey.mjs ~/.claude/projects/<project>/   # repeats across a project's sessions
-node bin/tracey.mjs a.jsonl b.jsonl    # ...or across the sessions you name
-node bin/tracey.mjs --project          # ...or across the newest session's whole project
+npx tracey-ai                             # no install: newest session under ~/.claude/projects
+npx tracey-ai --open                      # ...and follow it live in the browser
+npm install -g tracey-ai                  # or install once; the command is `tracey`
 ```
 
-`npm link` puts `tracey` on your PATH. The CLI finds the newest `.jsonl` under `%USERPROFILE%\.claude\projects` on Windows or `$HOME/.claude/projects` elsewhere, and prints steps, peak context, estimated cost, the top three context offenders, every flag and the verdict. It uses the same parser and analyzer as the web app (bundled into `dist-cli/core.js` by `vite.cli.config.ts`). `--open` serves `dist/` and the session file (or folder) you chose on 127.0.0.1 only (`--port` to change the port, `--no-browser` to just print the URL).
+Or from a clone:
+
+```sh
+git clone https://github.com/bhakti242002/tracey && cd tracey
+npm install && npm run build
+npm link                                  # puts `tracey` on your PATH
+```
+
+```sh
+tracey                                    # newest session under ~/.claude/projects
+tracey path/to/session.jsonl              # a specific session
+tracey --open                             # also open it in the browser, updating live
+tracey --open path/to/session.jsonl       # the same for a specific file...
+tracey --open ~/.claude/projects/<project>/   # ...or a whole project folder
+tracey --project                          # summarise the newest session's whole project
+tracey --project --open                   # ...and follow that project live in the browser
+tracey a.jsonl b.jsonl                    # repeats across the sessions you name
+tracey --json                             # machine-readable summary
+```
+
+| Option | What it does |
+| --- | --- |
+| `--project` | Summarise the folder that holds the newest session (its whole project) instead of one session |
+| `--open` | Serve the web app on `127.0.0.1:4178` (this machine only), open your browser on the session or folder, and update the page as the agent keeps writing |
+| `--port <n>` | Port for `--open` (default 4178) |
+| `--no-browser` | With `--open`, print the URL instead of opening a browser |
+| `--json` | Print the summary as JSON (with `--open`, the server's messages go to stderr) |
+| `-h`, `--help` | Show the help |
+
+With `npx`, put the options after the package name: `npx tracey-ai --project --open`.
+
+With no file, the CLI uses the newest `.jsonl` under `%USERPROFILE%\.claude\projects` on Windows or `$HOME/.claude/projects` elsewhere. For one session it prints steps, peak context, estimated cost, the top three context offenders, every flag and the verdict. For a folder, several files or `--project`, it prints what repeats across sessions (see Project summary below). `--open` takes one file or one folder, not a list. It uses the same parser and analyzer as the web app (bundled into `dist-cli/core.js` by `vite.cli.config.ts`) and needs Node 20 or later.
 
 ### Live tailing
 
@@ -38,7 +63,7 @@ Files and pasted text are checked by content, not extension: Tracey rejects bina
 
 ## Project summary: repeats across sessions
 
-Open several session files at once, or a whole project folder (**Open project folder**, or drop the folder on the page), and Tracey adds a **Project summary** tab next to the replay. It answers: what keeps burning tokens in this project?
+In the web app, drop several `.jsonl` files on the page at once, pick them with **Open file** (it takes more than one), or open a whole project folder (**Open project folder**, or drop the folder). Tracey adds a **Project summary** tab next to the replay; click a session badge there to replay that session at the step in question. It answers: what keeps burning tokens in this project?
 
 - **Repeated file reads**: `Read` calls grouped by file, with paths made relative to each session's working directory (so the same file matches across sessions, slash styles and clones). Flagged when read in 2+ sessions or costing over 30k tokens in total.
 - **Commands that keep failing**: failed `Bash` runs grouped by command, ignoring `cd … &&` prefixes, the working directory and output plumbing like `2>&1 | tail -20`. Flagged when they fail in 2+ sessions or 3+ times.
@@ -67,7 +92,7 @@ The meter on its back is the context it's carrying (input + cache read + cache w
 
 ## Receipt, cost and verdict
 
-All dollar figures are estimates at API list prices, labelled `(est. API list price)`; your real bill depends on your plan. The receipt prices the session at Sonnet 5.6 or Opus 5.6 list prices (per million tokens: Sonnet $2 input / $10 output, Opus $4 / $20; cache reads cost 0.1×, 5-minute cache writes 1.25× and 1-hour writes 2× the input price). It shows:
+All dollar figures are estimates at API list prices, labelled `(est. API list price)`; your real bill depends on your plan. The receipt prices the session at Sonnet 5.6 or Opus 5.6 list prices (per million tokens: Sonnet $2 input / $10 output, Opus $4 / $20; cache reads cost 0.1×, 5-minute cache writes 1.25× and 1-hour writes 2× the input price). It starts on Opus for Opus, Fable and Mythos sessions and on Sonnet otherwise; the **Price it as** toggle switches. The receipt lists both: **Logged** is the model named in the session log (say `claude-opus-5-5`), **Priced as** is the rate card used for the dollar figures. It shows:
 
 - **Est. cost**: every API call counted once, from its input, cache read, cache write (split by TTL when the transcript records it) and output tokens.
 - **Saved by caching**: what the same calls would cost with every context token billed as fresh input, minus the real cost.
@@ -116,3 +141,7 @@ In order of severity:
 `npm test` runs `src/parsers/parseTrace.test.ts` (Vitest): malformed and metadata lines, parallel tool calls sharing a `message.id`, wasted-read rules, thrash-loop detection, cache math and exact Δ attribution, synthetic messages, the demo trace and adapter routing. `src/analysis/crossSession.test.ts` covers cross-session grouping, path and command normalisation, thresholds, jump targets and project-wide redaction. `bin/lib/live.test.mjs` appends to real temp files and reads a real SSE stream: only new complete lines are sent, once, with contiguous byte ranges; truncation resets; deleted and new files are reported. `src/lib/liveSync.test.ts` covers the page's side (duplicates, gaps, resync after reconnect). CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on every push and pull request.
 
 `legacy/index.html` is the original single-file version (from when this was called agent-diff, before receipts and Tracey).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

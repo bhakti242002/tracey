@@ -113,12 +113,12 @@ function printSummary(core, session, file) {
   const out = []
 
   out.push('', `${bold(orange('Tracey'))}  ${basename(file)}`, dim(`  ${file}`), '')
-  if (s.model) out.push(row('Model', s.model))
+  if (s.model) out.push(row('Logged model', s.model))
   out.push(row('Steps', `${fmt(s.steps)} (${fmt(s.toolCalls)} tool calls, ${fmt(s.apiCalls)} API calls)`))
   out.push(row('Duration', duration(s.durationMs)))
   out.push(row('Peak context', `${bold(fmt(s.peakTokens))} tokens${s.peakStep ? dim(` at step ${s.peakStep}`) : ''}`))
   out.push(row('Cache hit', pct(s.cacheHitRatio)))
-  out.push(row('Est. cost', `${bold(usd(cost.total))} ${dim(`at ${PRESETS[preset].label} (est. API list price)`)}`))
+  out.push(row('Est. cost', `${bold(usd(cost.total))} ${dim(`at ${PRESETS[preset].label} rates (est. API list price)`)}`))
   if (cost.wasted > 0) out.push(row('Wasted on oops', orange(usd(cost.wasted))))
   if (session.skippedLines) out.push(row('Skipped lines', `${fmt(session.skippedLines)} ${dim('(not valid JSON)')}`))
 

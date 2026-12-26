@@ -51,7 +51,8 @@ export function receiptText(trace: TraceSession, filename: string, preset: Prese
   return [
     'Tracey: session receipt',
     filename,
-    ...(s.model ? [`Model: ${s.model}`] : []),
+    ...(s.model ? [`Logged: ${s.model}`] : []),
+    `Priced as: ${PRESETS[preset].label} rates`,
     `Duration: ${duration(s.durationMs)}`,
     '-'.repeat(w),
     ...receiptLines(trace).map((l) => row(l.label, l.value)),
@@ -59,7 +60,7 @@ export function receiptText(trace: TraceSession, filename: string, preset: Prese
       ? ['-'.repeat(w), 'Who ate my context?', ...offenderLines(trace, 24).map((l) => row(l.label, l.value))]
       : []),
     '-'.repeat(w),
-    row(`Est. cost (${PRESETS[preset].label})`, usd(c.total)),
+    row('Est. cost', usd(c.total)),
     PRICE_NOTE,
     ...costLines(trace, preset).map((l) => row(l.label, l.value)),
     row('Tokens processed', fmt(s.totalInput + s.totalCacheRead + s.totalCacheWrite)),
@@ -85,7 +86,8 @@ export function Receipt({ trace, filename, preset }: { trace: TraceSession; file
 
       <div className="mt-3 space-y-0.5 text-[11px] text-[#6b6760]">
         <p className="truncate" title={filename}>{filename}</p>
-        {s.model && <p>{s.model}</p>}
+        {s.model && <p className="truncate" title="The model named in the session log">Logged: {s.model}</p>}
+        <p title="Set with the Price it as toggle above the receipt">Priced as: {PRESETS[preset].label} rates</p>
         <p>Ran for {duration(s.durationMs)}</p>
       </div>
 
@@ -104,13 +106,23 @@ export function Receipt({ trace, filename, preset }: { trace: TraceSession; file
         <span className="text-[12.5px] font-semibold">Est. cost</span>
         <span className="text-2xl font-semibold tabular-nums">{usd(cost.total)}</span>
       </div>
-      <p className="mb-2 text-right text-[10.5px] text-[#6b6760]">{PRESETS[preset].label} {PRICE_NOTE}</p>
+      <p className="mb-2 text-right text-[10.5px] text-[#6b6760]">at {PRESETS[preset].label} rates {PRICE_NOTE}</p>
       <Lines lines={costLines(trace, preset)} />
 
       <Rule />
       <div className="flex items-baseline justify-between text-[12.5px]">
         <span>Tokens processed</span>
         <span className="font-semibold tabular-nums">{compact(processed)}</span>
+      </div>
+
+      {/* Roast verdict, stamped in ink, in its own space so it never covers a line */}
+      <div
+        className="ink-stamp pointer-events-none mx-auto mt-5 w-fit rotate-[-7deg] rounded-md border-[3px] border-tangerine px-2.5 py-1 text-center font-sans text-tangerine"
+        role="img"
+        aria-label={`Verdict: ${verdict.title}, ${verdict.note}`}
+      >
+        <p className="text-[16px] font-bold leading-tight tracking-wider">{verdict.title}</p>
+        <p className="text-[10px] font-semibold leading-tight">{verdict.note}</p>
       </div>
 
       {/* The session's context curve, printed like a barcode */}
@@ -126,15 +138,6 @@ export function Receipt({ trace, filename, preset }: { trace: TraceSession; file
       <p className="mt-2 text-center text-[10px] text-[#6b6760]">Parsed locally. Nothing was uploaded.</p>
       <p className="mt-2 text-center text-[11px]">Thank you for watching</p>
 
-      {/* Roast verdict, stamped in ink */}
-      <div
-        className="ink-stamp pointer-events-none absolute right-3 top-[88px] rotate-[-13deg] rounded-md border-[3px] border-tangerine px-2.5 py-1 text-center font-sans text-tangerine"
-        role="img"
-        aria-label={`Verdict: ${verdict.title}, ${verdict.note}`}
-      >
-        <p className="text-[16px] font-bold leading-tight tracking-wider">{verdict.title}</p>
-        <p className="text-[10px] font-semibold leading-tight">{verdict.note}</p>
-      </div>
     </div>
   )
 }
